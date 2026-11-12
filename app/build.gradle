@@ -1,0 +1,51 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "com.dash390.app"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.dash390.app"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+
+    signingConfigs {
+        // Project keystore so that every build of this repo produces an APK
+        // that can be installed over a previous one. Not a secret.
+        release {
+            storeFile file("../keystore/dash390.jks")
+            storePassword "dash390"
+            keyAlias "dash390"
+            keyPassword "dash390"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
+}
+
+dependencies {
+    // The app itself has no dependencies. These are only for the JVM tests.
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.13"
+}
