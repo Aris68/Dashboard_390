@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Small tachometer: grey arc, red redline segment, orange needle. Drawn inside the adaptive-icon safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 270 degree arc, radius 24, centre (54,54), from lower-left to upper-right -->
+    <path
+        android:pathData="M37.03,70.97 A24,24 0 1 1 78,54"
+        android:strokeColor="#C9D0D8"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <!-- redline: last part of the arc down to lower-right -->
+    <path
+        android:pathData="M78,54 A24,24 0 0 1 70.97,70.97"
+        android:strokeColor="#E5222B"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <!-- needle -->
+    <path
+        android:pathData="M54,54 L66.5,36.5"
+        android:strokeColor="#FF7A00"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,54 m-4.5,0 a4.5,4.5 0 1 0 9,0 a4.5,4.5 0 1 0 -9,0"
+        android:fillColor="#FF7A00" />
+</vector>
