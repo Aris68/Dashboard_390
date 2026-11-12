@@ -37,8 +37,10 @@ try:
         GattCharacteristicProperties,
         GattLocalCharacteristicParameters,
         GattServiceProvider,
+        GattServiceProviderAdvertisementStatus,
         GattServiceProviderAdvertisingParameters,
     )
+    from winrt.windows.devices.radios import RadioState
     from winrt.windows.storage.streams import DataWriter
 except ImportError:
     sys.exit("Missing packages. Run:  pip install -r tools/requirements.txt  (Windows only)")
@@ -114,6 +116,10 @@ async def main() -> int:
     if not adapter.is_peripheral_role_supported:
         print("This Bluetooth adapter cannot act as a BLE peripheral.")
         return 1
+    radio = await adapter.get_radio_async()
+    if radio is None or radio.state != RadioState.ON:
+        print("Bluetooth is switched off. Turn it on in Windows settings and run this again.")
+        return 1
 
     result = await GattServiceProvider.create_async(SERVICE_UUID)
     if result.error != BluetoothError.SUCCESS:
@@ -132,7 +138,22 @@ async def main() -> int:
     adv = GattServiceProviderAdvertisingParameters()
     adv.is_connectable = True
     adv.is_discoverable = True
-    provider.start_advertising_with_parameters(adv)
+    provider.start_advertising(adv)
+
+    # start_advertising() returns immediately; Windows reports the outcome through the status.
+    status = provider.advertisement_status
+    for _ in range(50):
+        if status != GattServiceProviderAdvertisementStatus.CREATED:
+            break
+        await asyncio.sleep(0.1)
+        status = provider.advertisement_status
+    if status == GattServiceProviderAdvertisementStatus.STARTED_WITHOUT_ALL_ADVERTISEMENT_DATA:
+        print("Warning: Windows could not fit the service UUID in the advertisement; "
+              "the app may not find this PC.")
+    elif status != GattServiceProviderAdvertisementStatus.STARTED:
+        print(f"Windows did not start advertising (status {status.name}). "
+              "Check that Bluetooth is on and no other program is using the adapter as a peripheral.")
+        return 1
 
     if args.fixed:
         source, label = fixed(*args.fixed), "fixed values"
@@ -149,6 +170,12 @@ async def main() -> int:
     sent = 0
     try:
         while True:
+            if radio.state != RadioState.ON:
+                print("\nBluetooth was switched off. Stopping.")
+                return 1
+            if provider.advertisement_status == GattServiceProviderAdvertisementStatus.ABORTED:
+                print("\nWindows aborted advertising. Stopping.")
+                return 1
             rpm, kmh = next(source)
             subscribers = len(telemetry.subscribed_clients)
             if (subscribers > 0) != was_subscribed:
