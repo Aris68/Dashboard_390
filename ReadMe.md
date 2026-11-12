@@ -31,6 +31,20 @@ The BLE service, packet layout and firmware pointers are in
 In short: advertise as `Dash390`, notify 4 bytes (`uint16` rpm, `uint16` speed in 0.1 km/h,
 little-endian) on characteristic `4d6f746f-4461-7368-3339-300000000002` at 10–20 Hz.
 
+## Test without the ESP32
+
+`tools/esp32_emulator.py` makes a Windows PC act as the ESP32 (same BLE service and packets):
+
+```bash
+pip install -r tools/requirements.txt
+```
+
+```bash
+python tools/esp32_emulator.py
+```
+
+Options: `--fixed 8600 97.3` (constant values), `--sweep` (0–12000 rpm sweep), `--rate 10` (packets per second).
+
 ## Build from source
 
 Needs JDK 17 and the Android SDK (platform 34, build-tools 34.0.0). Point
