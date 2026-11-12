@@ -26,8 +26,10 @@ Requires Android 8.0 or newer with Bluetooth LE.
 
 ## ESP32 side
 
-The BLE service, packet layout and firmware pointers are in
-[docs/ESP32_BLE_PROTOCOL.md](docs/ESP32_BLE_PROTOCOL.md).
+The BLE service and packet layout are specified in
+[docs/ESP32_BLE_PROTOCOL.md](docs/ESP32_BLE_PROTOCOL.md). A detailed guide for writing the
+firmware (structure, measuring, code fragments, testing, troubleshooting) is in
+[docs/ESP32_FIRMWARE_GUIDE.md](docs/ESP32_FIRMWARE_GUIDE.md).
 In short: advertise as `Dash390`, notify 4 bytes (`uint16` rpm, `uint16` speed in 0.1 km/h,
 little-endian) on characteristic `4d6f746f-4461-7368-3339-300000000002` at 10–20 Hz.
 

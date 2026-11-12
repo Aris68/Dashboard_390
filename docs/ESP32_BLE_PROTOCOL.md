@@ -1,7 +1,9 @@
 # ESP32 → Dash 390 BLE protocol
 
 What the ESP32 firmware has to do so the Android app finds it and shows data.
-This is a specification with pointers, not finished firmware.
+This is a specification with pointers, not finished firmware. For a longer walk-through
+(timing, firmware structure, measuring, code fragments, testing, troubleshooting) see
+[ESP32_FIRMWARE_GUIDE.md](ESP32_FIRMWARE_GUIDE.md).
 
 ## Summary
 
