@@ -56,7 +56,7 @@ final class BleClient {
     interface Listener {
         void onStateChanged(State state);
 
-        void onTelemetry(int rpm, float speedKmh);
+        void onTelemetry(Telemetry telemetry);
     }
 
     private final Context context;
@@ -288,25 +288,12 @@ final class BleClient {
 
     /** Called on a Bluetooth binder thread. */
     private void deliver(BluetoothGatt g, byte[] value) {
-        final int[] decoded = decode(value);
+        final Telemetry decoded = Telemetry.decode(value);
         if (decoded == null) return;
         handler.post(() -> {
             if (g != gatt || !running) return;
-            listener.onTelemetry(decoded[0], decoded[1] / 10f);
+            listener.onTelemetry(decoded);
         });
-    }
-
-    /**
-     * Telemetry packet, little-endian: uint16 rpm, uint16 speed in 0.1 km/h.
-     * Extra trailing bytes are ignored so the packet can grow later.
-     *
-     * @return {rpm, speed in 0.1 km/h} or null if the packet is too short
-     */
-    static int[] decode(byte[] v) {
-        if (v == null || v.length < 4) return null;
-        int rpm = (v[0] & 0xFF) | ((v[1] & 0xFF) << 8);
-        int speedTenths = (v[2] & 0xFF) | ((v[3] & 0xFF) << 8);
-        return new int[] {rpm, speedTenths};
     }
 
     private void setState(State s) {

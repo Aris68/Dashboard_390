@@ -57,7 +57,14 @@ public final class MainActivity extends Activity implements BleClient.Listener {
 
         dash = new DashView(this);
         setContentView(dash);
-        dash.setOnClickListener(v -> onTap());
+        dash.setOnClickListener(v -> {
+            if (dash.skipBoot()) return;
+            if (dash.isMenuTouch()) {
+                startActivity(new Intent(this, SettingsActivity.class));
+            } else {
+                onTap();
+            }
+        });
         dash.setOnLongClickListener(v -> {
             setDemo(!demo);
             return true;
@@ -133,11 +140,11 @@ public final class MainActivity extends Activity implements BleClient.Listener {
     private void tryStart() {
         if (!started || demo) return;
         if (ble == null) {
-            block(Blocker.NO_BLE, "No Bluetooth LE on this device");
+            block(Blocker.NO_BLE, "No Bluetooth LE");
             return;
         }
         if (!hasPermissions()) {
-            block(Blocker.PERMISSION, "Bluetooth permission needed - tap to allow");
+            block(Blocker.PERMISSION, "Allow Bluetooth - tap");
             if (!permissionAsked) {
                 permissionAsked = true;
                 permissionAskedByTap = false;
@@ -146,7 +153,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             return;
         }
         if (!adapter.isEnabled()) {
-            block(Blocker.BLUETOOTH_OFF, "Bluetooth is off - tap to turn on");
+            block(Blocker.BLUETOOTH_OFF, "Bluetooth off - tap");
             if (!enableAsked) {
                 enableAsked = true;
                 askToEnableBluetooth();
@@ -155,7 +162,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
         }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.R && !isLocationOn()) {
             // Android 11 and older return no BLE scan results while location is off.
-            block(Blocker.LOCATION_OFF, "Location is off - tap to turn on");
+            block(Blocker.LOCATION_OFF, "Location off - tap");
             return;
         }
         blocker = Blocker.NONE;
@@ -277,11 +284,11 @@ public final class MainActivity extends Activity implements BleClient.Listener {
     }
 
     @Override
-    public void onTelemetry(int rpm, float speedKmh) {
+    public void onTelemetry(Telemetry telemetry) {
         lastDataMs = SystemClock.uptimeMillis();
         if (demo || blocker != Blocker.NONE) return;
         dash.setLive(true);
-        dash.setValues(rpm, speedKmh);
+        dash.setTelemetry(telemetry);
         dash.setStatus("Connected", DashView.DOT_OK);
     }
 
@@ -294,13 +301,13 @@ public final class MainActivity extends Activity implements BleClient.Listener {
                 break;
             case CONNECTING:
                 dash.setLive(false);
-                dash.setStatus("Connecting...", DashView.DOT_BUSY);
+                dash.setStatus("Connecting", DashView.DOT_BUSY);
                 break;
             case SCANNING:
             case IDLE:
             default:
                 dash.setLive(false);
-                dash.setStatus("Searching for " + BleClient.DEVICE_NAME + "...", DashView.DOT_BUSY);
+                dash.setStatus("Searching " + BleClient.DEVICE_NAME, DashView.DOT_BUSY);
                 break;
         }
     }
@@ -312,7 +319,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             if (!demo && blocker == Blocker.NONE && linkState == BleClient.State.CONNECTED
                     && SystemClock.uptimeMillis() - lastDataMs > DATA_TIMEOUT_MS) {
                 dash.setLive(false);
-                dash.setStatus("Connected - no data", DashView.DOT_BUSY);
+                dash.setStatus("No data", DashView.DOT_BUSY);
             }
             handler.postDelayed(this, 500);
         }
@@ -328,7 +335,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             if (ble != null) ble.stop();
             demoRide.reset();
             dash.setLive(true);
-            dash.setStatus("Demo - long-press to exit", DashView.DOT_BUSY);
+            dash.setStatus("Demo - hold to exit", DashView.DOT_BUSY);
             handler.post(demoTick);
         } else {
             dash.setLive(false);
@@ -341,25 +348,48 @@ public final class MainActivity extends Activity implements BleClient.Listener {
         public void run() {
             if (!demo || !started) return;
             demoRide.step();
-            dash.setValues(demoRide.rpm, demoRide.speedKmh());
+            dash.setTelemetry(demoRide.sample());
             handler.postDelayed(this, 33);
         }
     };
 
-    /** Runs up through six gears to the redline, then brakes back down, forever. */
+    /** Runs up through six gears to the redline, brakes back down and waits at a standstill, forever. */
     private static final class DemoRide {
         private static final float[] KMH_PER_1000_RPM = {5.2f, 7.6f, 9.8f, 11.9f, 13.8f, 15.4f};
+        private static final float TICK_S = 0.033f;
+        private static final int STOP_TICKS = 120;
         float rpm;
         int gear;
         boolean braking;
+        int stopped;
+        float seconds;
+        float fuel;
+        float coolant;
+        float odoKm;
 
         void reset() {
             rpm = 1600f;
             gear = 0;
             braking = false;
+            stopped = STOP_TICKS;
+            seconds = 0f;
+            fuel = 62f;
+            coolant = 35f;
+            odoKm = 12345f;
         }
 
         void step() {
+            seconds += TICK_S;
+            coolant = Math.min(96f, coolant + 0.05f);
+            fuel -= 0.004f;
+            if (fuel < 5f) fuel = 100f;
+            odoKm += speedKmh() * TICK_S / 3600f;
+
+            if (stopped > 0) {
+                stopped--;
+                rpm = 1500f;
+                return;
+            }
             if (!braking) {
                 rpm += 150f - gear * 18f;
                 if (rpm >= 11400f) {
@@ -377,12 +407,33 @@ public final class MainActivity extends Activity implements BleClient.Listener {
                     gear--;
                 } else if (rpm <= 1600f) {
                     braking = false;
+                    stopped = STOP_TICKS;
                 }
             }
         }
 
         float speedKmh() {
-            return rpm / 1000f * KMH_PER_1000_RPM[gear];
+            return stopped > 0 ? 0f : rpm / 1000f * KMH_PER_1000_RPM[gear];
+        }
+
+        Telemetry sample() {
+            Telemetry t = new Telemetry();
+            float kmh = speedKmh();
+            t.rpm = Math.round(rpm);
+            t.speedTenths = Math.round(kmh * 10f);
+            t.gear = stopped > 0 ? 0 : gear + 1;
+            t.fuelPercent = Math.round(fuel);
+            t.coolantC = Math.round(coolant);
+            // Swing through corners once the bike is moving.
+            t.leanDeg = Math.round((float) Math.sin(seconds * 0.9f) * Math.min(48f, kmh * 0.6f));
+            t.odoTenthsKm = (long) (odoKm * 10f);
+            int flags = Telemetry.FLAG_ABS_ON;
+            if ((int) (seconds / 20f) % 3 != 2) flags |= Telemetry.FLAG_TC_ON;
+            if (gear == KMH_PER_1000_RPM.length - 1 && !braking && stopped == 0) flags |= Telemetry.FLAG_CRUISE_ON;
+            if ((int) (seconds / 15f) % 4 == 3) flags |= Telemetry.FLAG_CHECK_ENGINE;
+            if ((int) (seconds / 25f) % 3 == 2) flags |= Telemetry.FLAG_WARNING;
+            t.flags = flags;
+            return t;
         }
     }
 }

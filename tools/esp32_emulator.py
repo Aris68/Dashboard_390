@@ -13,6 +13,7 @@ Run:
     python tools/esp32_emulator.py --fixed 8600 97.3  # constant rpm / km/h
     python tools/esp32_emulator.py --sweep            # slow 0 -> 12000 rpm sweep
     python tools/esp32_emulator.py --rate 10          # packets per second (default 20)
+    python tools/esp32_emulator.py --basic            # rpm and speed only (old 4 byte packet)
 
 Stop with Ctrl+C.
 
@@ -27,6 +28,7 @@ Notes:
 
 import argparse
 import asyncio
+import math
 import struct
 import sys
 import uuid
@@ -49,19 +51,67 @@ SERVICE_UUID = uuid.UUID("4d6f746f-4461-7368-3339-300000000001")
 TELEMETRY_UUID = uuid.UUID("4d6f746f-4461-7368-3339-300000000002")
 
 
-def encode(rpm: float, speed_kmh: float) -> bytes:
-    """4 bytes little-endian: uint16 rpm, uint16 speed in 0.1 km/h."""
+FLAG_CHECK_ENGINE = 0x01
+FLAG_WARNING = 0x02
+FLAG_TC_ON = 0x04
+FLAG_ABS_ON = 0x08
+FLAG_CRUISE_ON = 0x10
+
+
+def encode(rpm: float, speed_kmh: float, gear=None, fuel=None, coolant=None, lean=None,
+           flags: int = FLAG_TC_ON | FLAG_ABS_ON, odo_km=None) -> bytes:
+    """13 bytes little-endian, see docs/ESP32_BLE_PROTOCOL.md. None = "unknown" marker."""
     rpm_i = max(0, min(65535, round(rpm)))
     speed_i = max(0, min(65535, round(speed_kmh * 10)))
-    return struct.pack("<HH", rpm_i, speed_i)
+    gear_b = 0xFF if gear is None else max(0, min(6, gear))
+    fuel_b = 0xFF if fuel is None else max(0, min(100, round(fuel)))
+    coolant_b = 0xFF if coolant is None else max(0, min(254, round(coolant) + 40))
+    lean_b = -128 if lean is None else max(-127, min(127, round(lean)))
+    odo_i = 0xFFFFFFFF if odo_km is None else max(0, min(0xFFFFFFFE, round(odo_km * 10)))
+    return struct.pack("<HHBBBbBI", rpm_i, speed_i, gear_b, fuel_b, coolant_b, lean_b, flags & 0xFF, odo_i)
+
+
+class Extras:
+    """Slowly changing values that ride along with rpm and speed."""
+
+    def __init__(self, rate_hz: float):
+        self.dt = 1.0 / rate_hz
+        self.t = 0.0
+        self.fuel = 62.0
+        self.coolant = 35.0
+        self.odo_km = 12345.0
+
+    def step(self, kmh: float, gear, cruise: bool = False) -> dict:
+        self.t += self.dt
+        self.coolant = min(96.0, self.coolant + 1.5 * self.dt)
+        self.fuel -= 0.12 * self.dt
+        if self.fuel < 5.0:
+            self.fuel = 100.0
+        self.odo_km += kmh * self.dt / 3600.0
+        flags = FLAG_ABS_ON
+        if int(self.t / 20) % 3 != 2:
+            flags |= FLAG_TC_ON
+        if cruise:
+            flags |= FLAG_CRUISE_ON
+        if int(self.t / 15) % 4 == 3:
+            flags |= FLAG_CHECK_ENGINE
+        if int(self.t / 25) % 3 == 2:
+            flags |= FLAG_WARNING
+        lean = math.sin(self.t * 0.9) * min(48.0, kmh * 0.6)
+        return dict(gear=gear, fuel=self.fuel, coolant=self.coolant, lean=lean, flags=flags, odo_km=self.odo_km)
 
 
 def ride(rate_hz: float):
-    """Accelerates through six gears to the redline, then brakes back down. Forever."""
+    """Accelerates through six gears to the redline, brakes back down, waits in neutral. Forever."""
     kmh_per_1000 = [5.2, 7.6, 9.8, 11.9, 13.8, 15.4]
     dt = 1.0 / rate_hz
-    rpm, gear, braking = 1600.0, 0, False
+    extras = Extras(rate_hz)
+    rpm, gear, braking, stopped = 1600.0, 0, False, 4.0
     while True:
+        if stopped > 0.0:
+            stopped -= dt
+            yield 1500.0, 0.0, extras.step(0.0, 0)
+            continue
         if not braking:
             rpm += (4500.0 - gear * 540.0) * dt
             if rpm >= 11400.0:
@@ -77,12 +127,16 @@ def ride(rate_hz: float):
                 gear -= 1
             elif rpm <= 1600.0:
                 braking = False
-        yield rpm, rpm / 1000.0 * kmh_per_1000[gear]
+                stopped = 4.0
+        kmh = rpm / 1000.0 * kmh_per_1000[gear]
+        cruise = gear == len(kmh_per_1000) - 1 and not braking
+        yield rpm, kmh, extras.step(kmh, gear + 1, cruise)
 
 
 def sweep(rate_hz: float):
     """0 -> 12000 -> 0 rpm over 20 s, speed proportional (0..180 km/h)."""
     step = 12000.0 / (10.0 * rate_hz)
+    extras = Extras(rate_hz)
     rpm, direction = 0.0, 1
     while True:
         rpm += step * direction
@@ -90,12 +144,14 @@ def sweep(rate_hz: float):
             rpm, direction = 12000.0, -1
         elif rpm <= 0.0:
             rpm, direction = 0.0, 1
-        yield rpm, rpm * 0.015
+        yield rpm, rpm * 0.015, extras.step(rpm * 0.015, None)
 
 
 def fixed(rpm: float, speed_kmh: float):
+    """Constant values; gear 4, 62 % fuel, 87 C, upright, TC and ABS on, 12345 km."""
+    extras = dict(gear=4, fuel=62, coolant=87, lean=0, flags=FLAG_TC_ON | FLAG_ABS_ON, odo_km=12345.0)
     while True:
-        yield rpm, speed_kmh
+        yield rpm, speed_kmh, extras
 
 
 async def main() -> int:
@@ -104,6 +160,8 @@ async def main() -> int:
     mode.add_argument("--fixed", nargs=2, type=float, metavar=("RPM", "KMH"),
                       help="send constant values")
     mode.add_argument("--sweep", action="store_true", help="slow 0-12000 rpm sweep")
+    parser.add_argument("--basic", action="store_true",
+                        help="send only the first 4 bytes (rpm and speed), like the first firmware")
     parser.add_argument("--rate", type=float, default=20.0, help="packets per second (default 20)")
     args = parser.parse_args()
     if not 1.0 <= args.rate <= 100.0:
@@ -176,14 +234,15 @@ async def main() -> int:
             if provider.advertisement_status == GattServiceProviderAdvertisementStatus.ABORTED:
                 print("\nWindows aborted advertising. Stopping.")
                 return 1
-            rpm, kmh = next(source)
+            rpm, kmh, extras = next(source)
             subscribers = len(telemetry.subscribed_clients)
             if (subscribers > 0) != was_subscribed:
                 was_subscribed = subscribers > 0
                 print("\n" + ("App connected." if was_subscribed else "Waiting for the app to connect..."))
             if subscribers > 0:
                 writer = DataWriter()
-                writer.write_bytes(encode(rpm, kmh))
+                packet = encode(rpm, kmh, **extras)
+                writer.write_bytes(packet[:4] if args.basic else packet)
                 await telemetry.notify_value_async(writer.detach_buffer())
                 sent += 1
             print(f"\r  rpm {rpm:6.0f}   speed {kmh:6.1f} km/h   packets sent {sent}   ", end="", flush=True)

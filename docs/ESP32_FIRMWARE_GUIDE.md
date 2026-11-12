@@ -34,7 +34,8 @@ Checklist. If every line is true, the app works.
 - [ ] Has one primary service with one characteristic that supports **NOTIFY**.
 - [ ] That characteristic has a Client Characteristic Configuration descriptor (`0x2902`).
 - [ ] Requires no pairing, bonding, PIN or encryption.
-- [ ] While a phone is subscribed, notifies a **4-byte** packet **10–20 times per second, always**, including when the values are zero or unchanged.
+- [ ] While a phone is subscribed, notifies the **13-byte** packet of section 3 **10–20 times per second, always**, including when the values are zero or unchanged.
+- [ ] Fills every field it cannot measure with that field's "unknown" value.
 - [ ] Restarts advertising every time the phone disconnects.
 - [ ] Sends 0 for a value whose sensor has gone quiet (wheel stopped, engine off).
 
@@ -56,7 +57,7 @@ descriptor, to switch notifications on.
 | Attribute | UUID | Properties | Value |
 |---|---|---|---|
 | Primary service | `4d6f746f-4461-7368-3339-300000000001` | – | – |
-| Telemetry characteristic | `4d6f746f-4461-7368-3339-300000000002` | NOTIFY (READ optional) | 4-byte packet |
+| Telemetry characteristic | `4d6f746f-4461-7368-3339-300000000002` | NOTIFY (READ optional) | 13-byte packet |
 | CCC descriptor | `0x2902` | read / write, no security | `01 00` when the phone subscribes |
 
 The UUIDs spell `MotoDash390` in ASCII followed by a counter. They are ordinary custom
@@ -105,52 +106,167 @@ reconnect after the first drop (ignition off/on, walking away and back).
 
 ## 3. The packet
 
-One notification carries 4 bytes, little-endian:
+One notification carries **13 bytes**, little-endian. Bytes 0–3 are mandatory; every
+later field is optional (see "Sending only part of it" below).
 
-| Offset | Size | Type | Field | Unit | Range |
-|---|---|---|---|---|---|
-| 0 | 2 | `uint16` | rpm | 1 rpm | 0 – 65 535 |
-| 2 | 2 | `uint16` | speed | 0.1 km/h | 0 – 6 553.5 km/h |
+| Offset | Size | Type | Field | Coding | Range | "Unknown" value |
+|---|---|---|---|---|---|---|
+| 0 | 2 | `uint16` | rpm | 1 rpm | 0 – 65 535 | – |
+| 2 | 2 | `uint16` | speed | 0.1 km/h | 0 – 6 553.5 km/h | – |
+| 4 | 1 | `uint8` | gear | 0 = neutral, 1–6 | 0 – 6 | `0xFF` |
+| 5 | 1 | `uint8` | fuel level | percent | 0 – 100 | `0xFF` |
+| 6 | 1 | `uint8` | coolant temperature | °C **+ 40** | −40 – 214 °C | `0xFF` |
+| 7 | 1 | `int8` | lean angle | degrees, **negative = left**, positive = right | −127 – 127 | `-128` (`0x80`) |
+| 8 | 1 | `uint8` | status flags | bit field, below | | – |
+| 9 | 4 | `uint32` | odometer | 0.1 km | 0 – 429 496 729.4 km | `0xFFFFFFFF` |
+
+Status flags (offset 8). A set bit means "true":
+
+| Bit | Mask | Meaning | Dash when set | Dash when clear |
+|---|---|---|---|---|
+| 0 | `0x01` | check engine lamp on | amber engine symbol | symbol dark |
+| 1 | `0x02` | general warning on | red warning triangle | symbol dark |
+| 2 | `0x04` | traction control **enabled** | `TRACTION ON` | `TRACTION OFF`, amber TC lamp |
+| 3 | `0x08` | ABS **enabled** | `ABS ON` | `ABS OFF`, amber ABS lamp |
+| 4 | `0x10` | cruise control **enabled** | `CRUISE ON`, green cruise symbol | `CRUISE OFF` |
+| 5–7 | | reserved | send 0 | |
+
+Note the polarity: for TC and ABS the bit says the system is **enabled**, which is the
+normal riding state. A bike with everything working and cruise off sends `0x0C`.
 
 ```c
-static void encode_packet(uint8_t out[4], uint16_t rpm, float speed_kmh)
+#define DASH_PACKET_LEN     13
+
+#define DASH_GEAR_UNKNOWN   0xFF
+#define DASH_FUEL_UNKNOWN   0xFF
+#define DASH_TEMP_UNKNOWN   INT16_MIN       // pass this as coolant_c
+#define DASH_LEAN_UNKNOWN   INT16_MIN       // pass this as lean_deg
+#define DASH_ODO_UNKNOWN    0xFFFFFFFFu
+
+#define DASH_FLAG_CHECK_ENGINE  0x01
+#define DASH_FLAG_WARNING       0x02
+#define DASH_FLAG_TC_ON         0x04
+#define DASH_FLAG_ABS_ON        0x08
+#define DASH_FLAG_CRUISE_ON     0x10
+
+typedef struct {
+    uint16_t rpm;            // 1 rpm
+    float    speed_kmh;
+    uint8_t  gear;           // 0 = N, 1..6, DASH_GEAR_UNKNOWN
+    uint8_t  fuel_percent;   // 0..100, DASH_FUEL_UNKNOWN
+    int16_t  coolant_c;      // degrees C, DASH_TEMP_UNKNOWN
+    int16_t  lean_deg;       // negative = left, DASH_LEAN_UNKNOWN
+    uint8_t  flags;          // DASH_FLAG_*
+    uint32_t odo_tenths_km;  // 0.1 km, DASH_ODO_UNKNOWN
+} dash_telemetry_t;
+
+static void encode_packet(uint8_t out[DASH_PACKET_LEN], const dash_telemetry_t *t)
 {
-    if (speed_kmh < 0.0f) speed_kmh = 0.0f;
-    uint32_t s = (uint32_t)(speed_kmh * 10.0f + 0.5f);   // round to 0.1 km/h
+    float speed = t->speed_kmh < 0.0f ? 0.0f : t->speed_kmh;
+    uint32_t s = (uint32_t)(speed * 10.0f + 0.5f);          // round to 0.1 km/h
     if (s > 65535u) s = 65535u;
-    out[0] = (uint8_t)(rpm & 0xFF);
-    out[1] = (uint8_t)(rpm >> 8);
+
+    out[0] = (uint8_t)(t->rpm & 0xFF);
+    out[1] = (uint8_t)(t->rpm >> 8);
     out[2] = (uint8_t)(s & 0xFF);
     out[3] = (uint8_t)(s >> 8);
+
+    out[4] = t->gear <= 6 ? t->gear : DASH_GEAR_UNKNOWN;
+    out[5] = t->fuel_percent <= 100 ? t->fuel_percent : DASH_FUEL_UNKNOWN;
+
+    if (t->coolant_c == DASH_TEMP_UNKNOWN) {
+        out[6] = 0xFF;
+    } else {
+        int c = t->coolant_c + 40;                           // offset so -40 C is 0
+        out[6] = (uint8_t)(c < 0 ? 0 : (c > 254 ? 254 : c));
+    }
+
+    if (t->lean_deg == DASH_LEAN_UNKNOWN) {
+        out[7] = 0x80;                                       // -128
+    } else {
+        int l = t->lean_deg < -127 ? -127 : (t->lean_deg > 127 ? 127 : t->lean_deg);
+        out[7] = (uint8_t)(int8_t)l;                         // two's complement
+    }
+
+    out[8]  = t->flags & 0x1F;
+
+    out[9]  = (uint8_t)(t->odo_tenths_km & 0xFF);
+    out[10] = (uint8_t)((t->odo_tenths_km >> 8) & 0xFF);
+    out[11] = (uint8_t)((t->odo_tenths_km >> 16) & 0xFF);
+    out[12] = (uint8_t)((t->odo_tenths_km >> 24) & 0xFF);
 }
 ```
 
-Test vectors (use these to check your encoder):
+Test vectors (use these to check your encoder). The first six only vary rpm and speed
+and use: gear unknown, fuel unknown, coolant unknown, lean unknown, flags `0x0C`,
+odometer unknown, i.e. the tail `FF FF FF 80 0C FF FF FF FF`.
 
 | rpm | speed (km/h) | Bytes on air | Dash shows |
 |---|---|---|---|
-| 0 | 0.0 | `00 00 00 00` | needle at 0, `0`, `0` |
-| 1500 | 0.0 | `DC 05 00 00` | idle, `1500`, `0` |
-| 8600 | 97.3 | `98 21 CD 03` | `8600`, `97` |
-| 10000 | 120.0 | `10 27 B0 04` | start of redline, rpm digits red |
-| 12000 | 165.5 | `E0 2E 77 06` | needle at the end stop, `166` |
-| 13500 | 180.0 | `BC 34 08 07` | needle stays at 12, digits show `13500` |
+| 0 | 0.0 | `00 00 00 00 FF FF FF 80 0C FF FF FF FF` | rev band empty, `0`, speed `0`, MENU button visible |
+| 1500 | 0.0 | `DC 05 00 00 FF FF FF 80 0C FF FF FF FF` | idle, `1500` |
+| 8600 | 97.3 | `98 21 CD 03 FF FF FF 80 0C FF FF FF FF` | `8600`, `97` |
+| 10000 | 120.0 | `10 27 B0 04 FF FF FF 80 0C FF FF FF FF` | start of redline, rev band red |
+| 12000 | 165.5 | `E0 2E 77 06 FF FF FF 80 0C FF FF FF FF` | rev band full, `166` |
+| 13500 | 180.0 | `BC 34 08 07 FF FF FF 80 0C FF FF FF FF` | rev band stays full, digits show `13500` |
+
+Full packets:
+
+| Situation | Bytes on air | Dash shows |
+|---|---|---|
+| 8600 rpm, 97.3 km/h, gear 4, fuel 62 %, coolant 87 °C, lean 32° left, check engine on, TC + ABS on, 12 345.6 km | `98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00` | gear `4`, `62%`, `87°C`, `32°` `LEFT`, engine symbol, `012345` |
+| 1500 rpm, standing, neutral, fuel 100 %, coolant 34 °C, upright, TC + ABS on, 12 345.0 km | `DC 05 00 00 00 64 4A 00 0C 3A E2 01 00` | green `N`, `100%`, `34°C` in blue, MENU button |
+| 11 300 rpm, 142 km/h, gear 5, fuel 9 %, coolant 118 °C, lean 41° right, check engine + warning, TC and ABS off, 99 999.0 km | `24 2C 8C 05 05 09 9E 29 03 36 42 0F 00` | everything red/amber: redline, low fuel, overheating, all lamps |
+| 6000 rpm, 120 km/h, gear 6, fuel 50 %, coolant 90 °C, upright, cruise on, TC + ABS on, 500.0 km | `70 17 B0 04 06 32 82 00 1C 88 13 00 00` | `CRUISE ON` in green |
+
+Worked example for the first full packet: rpm 8600 = `0x2198` → `98 21`; speed 973 =
+`0x03CD` → `CD 03`; gear `04`; fuel 62 = `3E`; coolant 87 + 40 = 127 = `7F`; lean −32 =
+`E0`; flags check engine `01` + TC `04` + ABS `08` = `0D`; odometer 123 456 = `0x0001E240`
+→ `40 E2 01 00`.
+
+### Sending only part of it
+
+You do not need every sensor before the dash is useful:
+
+- **A field you cannot measure yet:** send its "unknown" value. The dash shows dashes
+  (or a ghost digit) for it and keeps everything else working.
+- **Flags have no unknown value.** If you cannot read the rider aid states, send `0x0C`
+  (TC and ABS enabled, no lamps) so the dash does not show warnings, or stop the packet
+  after byte 7 (next point).
+- **Shorter packets are accepted.** The app reads as many fields as fit and treats the
+  rest as unknown: 4 bytes = rpm + speed only (the first firmware version), 5 bytes adds
+  gear, 8 bytes adds fuel, coolant and lean, 9 adds flags, 13 is everything. Fewer than
+  4 bytes → packet ignored. The odometer needs all four of its bytes.
+- Bytes after the 13th are ignored.
 
 How the app treats the values:
 
-- **rpm needle**: clamped to 0–12 000. The digital readout shows the real number,
+- **Rev band**: clamped to 0–12 000. The digital readout shows the real number,
   rounded to the nearest 10.
-- **Redline**: 10 000 rpm and above; the rpm digits turn red.
-- **Speed**: rounded to whole km/h for display.
-- **Smoothing**: the app low-pass filters the needle (about 70 ms time constant).
+- **Redline**: 10 000 rpm and above; the rev band and the gear number turn red.
+- **Speed**: rounded to whole km/h for display. The MENU (settings) button is shown only
+  while the speed is below 0.5 km/h, so send a clean 0 when the wheel has stopped.
+- **Gear**: `N` in green for 0, the number in orange for 1–6, a small dash when unknown.
+- **Fuel**: bar and percentage, amber at 15 % and below.
+- **Coolant**: bar spans 40–120 °C; readout blue below 50 °C, red (plus the red
+  temperature symbol) from 115 °C.
+- **Lean angle**: shown as a positive number with `LEFT` / `RIGHT` and a tilting bike
+  symbol; values beyond ±99° are shown as 99.
+- **Odometer**: whole kilometres, six digits.
+- **Smoothing**: the app low-pass filters the rev band (about 70 ms time constant).
   Send raw or lightly filtered values; heavy averaging on the ESP32 only adds lag.
-- **Length**: fewer than 4 bytes → packet ignored. More than 4 → extra bytes ignored.
+  Nothing else is smoothed by the app, so filter fuel level and lean angle yourself
+  (section 6).
 
 Common encoding mistakes:
 
 | Mistake | What you see on the dash |
 |---|---|
-| Big-endian instead of little-endian | 8600 rpm shows as 38 945 (needle pinned at 12) |
+| Big-endian instead of little-endian | 8600 rpm shows as 38 945 (rev band full and red) |
+| Coolant sent without the +40 offset | 87 °C shows as `47°C` |
+| Lean angle sent as `uint8` / absolute value | bike always leans `RIGHT` |
+| TC / ABS bits used as "lamp on" instead of "system enabled" | `OFF` and amber lamps while everything is fine |
+| Odometer sent in km or metres instead of 0.1 km | reading 10× too small or 100× too large |
 | Speed sent in km/h, not 0.1 km/h | speed is 10× too low (`97` shows as `10`) |
 | Sending text such as `"8600,97"` | nonsense numbers; the app reads raw bytes |
 | Sending a 2-byte or 3-byte packet | connected but `CONNECTED - NO DATA` |
@@ -168,8 +284,8 @@ Phone                                   ESP32
   |-------------- discover services ----->|
   |-------------- write 01 00 to 0x2902 ->|  "subscribed" event
   |-------------- conn. param update ---->|  (asks for a short interval)
-  |<------------- notify (4 bytes) -------|  20 Hz
-  |<------------- notify (4 bytes) -------|
+  |<------------- notify (13 bytes) ------|  20 Hz
+  |<------------- notify (13 bytes) ------|
   |                 ...                   |
   |   link lost / phone leaves            |  disconnect event -> start advertising
 ```
@@ -182,7 +298,7 @@ Phone                                   ESP32
 | Service or characteristic UUID not found | disconnects, scans again |
 | No `0x2902` descriptor on the characteristic | disconnects, scans again |
 | Descriptor write rejected (e.g. needs encryption) | disconnects, scans again |
-| Connected, but no packet for **2 s** | status `CONNECTED - NO DATA`, numbers become dashes, needle to 0; recovers on the next packet |
+| Connected, but no packet for **2 s** | status `NO DATA`, numbers become dashes, rev band empty; recovers on the next packet |
 | Link drops | scans again, at the earliest 0.5 s later |
 | Several failures in a row | at most one scan start every 6.5 s (an Android limit) |
 
@@ -200,7 +316,7 @@ Phone                                   ESP32
 
 After subscribing, the app asks Android for a high-priority connection, which makes
 the phone request a connection interval of roughly 11–15 ms. Accept it (the default in
-both NimBLE and Bluedroid). At 20 notifications per second and 4 bytes each there is a
+both NimBLE and Bluedroid). At 20 notifications per second and 13 bytes each there is a
 lot of headroom; the default 23-byte MTU is enough and no MTU exchange is needed.
 
 ## 5. Firmware structure
@@ -242,11 +358,21 @@ static void send_task(void *arg)
         vTaskDelayUntil(&last, pdMS_TO_TICKS(50));          // 20 Hz
         if (!phone_subscribed) continue;
 
-        uint16_t rpm   = measure_rpm();                     // section 6
-        float    speed = measure_speed_kmh();               // section 6
+        dash_telemetry_t t = {
+            .rpm           = measure_rpm(),                 // section 6
+            .speed_kmh     = measure_speed_kmh(),           // section 6
+            .gear          = read_gear(),                   // section 6, "The other values"
+            .fuel_percent  = read_fuel_percent(),
+            .coolant_c     = read_coolant_c(),
+            .lean_deg      = read_lean_deg(),
+            .flags         = read_flags(),
+            .odo_tenths_km = read_odometer_tenths_km(),
+        };
+        // Not wired up yet? Return the DASH_*_UNKNOWN value from that function
+        // (flags: DASH_FLAG_TC_ON | DASH_FLAG_ABS_ON).
 
-        uint8_t pkt[4];
-        encode_packet(pkt, rpm, speed);
+        uint8_t pkt[DASH_PACKET_LEN];
+        encode_packet(pkt, &t);
         notify_packet(pkt, sizeof pkt);                     // section 7 or 8
     }
 }
@@ -365,6 +491,32 @@ Points worth keeping from this fragment:
 
 Optional smoothing, if the raw value is jumpy: average the last 3–5 periods, or apply
 `value += (new - value) * 0.3f` in the send task. Keep it light.
+
+### The other values
+
+rpm and speed are pulse measurements; the remaining fields are slower and simpler. Where
+they usually come from, and what to do before sending:
+
+| Field | Typical source | Before sending |
+|---|---|---|
+| Gear | gear position sensor (one resistor value / voltage step per gear, read with the ADC) or the bike's CAN bus | map the reading to 0–6 with thresholds half-way between the steps; send `0xFF` while the reading is between two steps for more than ~0.3 s |
+| Fuel level | tank sender (variable resistor or thermistor), ADC through a divider | calibrate empty and full, convert to 0–100, low-pass heavily (time constant 10–30 s) so sloshing does not show |
+| Coolant temperature | NTC sensor (ADC + lookup table / Steinhart–Hart) or CAN | whole °C; update once per second is plenty |
+| Lean angle | IMU (MPU6050, ICM-20948, BNO055 …) | use a **fused** roll angle (complementary / Madgwick filter or the sensor's own fusion), not the raw accelerometer angle: in a corner the accelerometer reads almost zero lean. Zero it with the bike upright. Sign: negative = left |
+| Check engine / warning | the lamp drive lines, or CAN | set the bit while the lamp is on |
+| TC / ABS / cruise state | CAN, or the switch / lamp lines | bit set = system enabled |
+| Odometer | CAN, or counted on the ESP32 from the wheel pulses | see below |
+
+Counting the odometer yourself: add `circumference_m / pulses_per_rev` metres for every
+wheel pulse, keep the total in metres in a 64-bit variable, and send `metres / 100`
+(= 0.1 km units). Store it in NVS so it survives power-off, but not on every pulse:
+write every 500 m or so and once more when the ignition goes off (flash wear). Seed it
+once with the bike's real odometer reading.
+
+Never connect bike signals straight to an ESP32 pin. Everything on the loom is 12 V
+level and noisy: use dividers and clamps for analogue senders, an opto-coupler or
+transistor stage for lamp lines, and a CAN transceiver (SN65HVD230, TJA1051 …) for the
+bus (see "Electrical cautions" above).
 
 ## 7. ESP-IDF (NimBLE) fragments
 
@@ -538,9 +690,19 @@ void loop() {
     if (millis() - next >= 50) {                        // 20 Hz
         next = millis();
         if (NimBLEDevice::getServer()->getConnectedCount() > 0) {
-            uint8_t pkt[4];
-            encode_packet(pkt, measure_rpm(), measure_speed_kmh());
-            telemetry->setValue(pkt, sizeof pkt);
+            dash_telemetry_t t = {};                    // fill as in the send task of section 5
+            t.rpm           = measure_rpm();
+            t.speed_kmh     = measure_speed_kmh();
+            t.gear          = read_gear();
+            t.fuel_percent  = read_fuel_percent();
+            t.coolant_c     = read_coolant_c();
+            t.lean_deg      = read_lean_deg();
+            t.flags         = read_flags();
+            t.odo_tenths_km = read_odometer_tenths_km();
+
+            uint8_t pkt[DASH_PACKET_LEN];
+            encode_packet(pkt, &t);                     // section 3
+            telemetry->setValue(pkt, sizeof pkt);       // 13 bytes
             telemetry->notify();
         }
     }
@@ -566,9 +728,12 @@ started, or started before the stack was ready.
 that UUID, one characteristic `...0002` with the NOTIFY property, and a `0x2902`
 descriptor under it. UUID shown with its bytes reversed → fix the byte order.
 
-**Step 3: fixed packet.** Notify the constant packet `98 21 CD 03` at 10–20 Hz. In the
-scanner app, enable notifications: the value should update as `98-21-CD-03`. Then open
-Dash 390: it must show **8600 rpm** and **97 km/h**, status `CONNECTED`.
+**Step 3: fixed packet.** Notify the constant packet
+`98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00` at 10–20 Hz. In the scanner app, enable
+notifications: the value should update as those 13 bytes. Then open Dash 390: it must show
+**8600 rpm**, **97 km/h**, gear **4**, **62%**, **87°C**, **32° LEFT**, the amber engine
+symbol, `TRACTION ON`, `ABS ON`, `CRUISE OFF`, **012345 km**, status `CONNECTED`. Try the
+other full packets of section 3 as well; they exercise every colour and lamp.
 
 **Step 4: reconnect.** Reset the ESP32 while the app is open: the app should go to
 `SEARCHING...` and be back at `CONNECTED` within a few seconds. Then force-close the
@@ -576,7 +741,7 @@ app and reopen it: it must connect again. If the second connection never happens
 firmware is not restarting advertising after a disconnect.
 
 **Step 5: synthetic values.** Replace the constant with a ramp (rpm 0 → 12 000 → 0,
-speed following) to check the needle, the redline colouring and the byte order across
+speed following) to check the rev band, the redline colouring and the byte order across
 the whole range.
 
 **Step 6: real sensors on the bench.** Feed the inputs from a signal generator (or a
@@ -602,29 +767,21 @@ tells you how the dash looks, not whether the link works.
 | Stays on searching on an Android 11 or older phone only | Location is switched off on the phone (Android needs it for BLE scans) | The app's status line says so |
 | `CONNECTING...` then back to searching, repeating every few seconds | Service/characteristic UUID wrong or byte-reversed; characteristic lacks NOTIFY; no `0x2902` descriptor; descriptor requires encryption/pairing | Scanner app: inspect the GATT table |
 | Connects once, never again after a drop | Advertising not restarted on disconnect | Step 4 above |
-| `CONNECTED` but dashes, then `CONNECTED - NO DATA` | Send task not running; notify called before the phone subscribed and never again; packet shorter than 4 bytes; notifying a different characteristic handle | Scanner app: do notifications arrive, and how long are they? |
+| `CONNECTED` but dashes, then `NO DATA` | Send task not running; notify called before the phone subscribed and never again; packet shorter than 4 bytes; notifying a different characteristic handle | Scanner app: do notifications arrive, and how long are they? |
 | `NO DATA` only when riding at steady speed | Firmware sends on change only | Send at a fixed rate |
-| Needle pinned at 12, digits show a huge number | rpm sent big-endian | Test vector `98 21 CD 03` |
+| Rev band full and red, digits show a huge number | rpm sent big-endian | Test vector `98 21 CD 03` |
 | Speed 10× too low or too high | Unit is 0.1 km/h | Section 3 |
 | Speed or rpm off by a constant factor | Wrong circumference or pulses per revolution | Compare at one steady point and scale |
 | Value sticks at the last reading after stopping | No timeout to zero | Section 6 |
 | Value jumps to huge numbers now and then | Electrical noise counted as pulses | Glitch filter, signal conditioning, shielded wire, common ground |
-| Needle lags behind the engine | Too much averaging on the ESP32, or send rate too low | Send 20 Hz, lighter filter |
+| Rev band lags behind the engine | Too much averaging on the ESP32, or send rate too low | Send 20 Hz, lighter filter |
 | Random disconnects while riding | Supply dips or noise resetting the ESP32; antenna shielded by metal | Log the reset reason at boot (`esp_reset_reason()`), check the supply, move the board |
 | Works on the bench, resets when the engine starts | Supply transients / brown-out during cranking | Proper automotive supply, bulk capacitor, brown-out log |
 
-## 11. Extending the packet later
+## 11. Changing the packet later
 
-The app reads the first 4 bytes and ignores the rest, so new fields can be appended
-without breaking older app versions:
-
-| Offset | Field | Status |
-|---|---|---|
-| 0–1 | rpm | used |
-| 2–3 | speed, 0.1 km/h | used |
-| 4… | free (gear, coolant temperature, battery voltage, …) | ignored by the current app |
-
-Rules: never change the meaning or position of the first 4 bytes, keep everything
-little-endian, and stay within 20 bytes so the packet fits in one notification at the
-default MTU. Showing new fields needs a matching change in the app (`BleClient.decode`
-and `DashView`).
+The packet layout is in section 3. Rules for further growth: never change the meaning or
+position of existing bytes, append new fields after byte 12, keep everything
+little-endian, give each new field an "unknown" value, and stay within 20 bytes so the
+packet fits in one notification at the default MTU. Showing new fields needs a matching
+change in the app (`Telemetry.decode` and `DashView`).
