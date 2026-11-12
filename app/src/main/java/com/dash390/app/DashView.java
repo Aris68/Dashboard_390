@@ -4,82 +4,118 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 
+import java.util.Calendar;
 import java.util.Locale;
 
 /**
- * The whole dash, drawn on one canvas: analogue tachometer on the left
- * (0-12 x1000 rpm, redline 10-12, orange needle) and a large digital
- * speed readout on the right.
+ * The whole dash, drawn on one canvas in the style of the current KTM TFT displays:
+ * a mirrored rev band running from both edges towards the big gear number in the
+ * centre, speed on the right, lean angle and rider aids on the left, tell-tales in
+ * the top row and fuel / odometer / coolant along the bottom.
  */
 public final class DashView extends View {
 
     public static final int MAX_RPM = 12000;
     public static final int REDLINE_RPM = 10000;
+    /** Coolant temperature from which the temperature tell-tale lights up. */
+    public static final int COOLANT_HOT_C = 115;
+    public static final int FUEL_LOW_PERCENT = 15;
 
-    public static final int DOT_OK = 0xFF2ECC71;
-    public static final int DOT_BUSY = 0xFFFFC233;
-    public static final int DOT_ERROR = 0xFFE5222B;
+    public static final int COLOR_BG = 0xFF000000;
+    public static final int COLOR_WHITE = 0xFFF5F6F7;
+    public static final int COLOR_GREY = 0xFF858B92;
+    public static final int COLOR_LINE = 0xFF3A3F45;
+    public static final int COLOR_GHOST = 0xFF25282C;
+    public static final int COLOR_ORANGE = 0xFFFF6600;
+    public static final int COLOR_RED = 0xFFFF2A1F;
+    public static final int COLOR_GREEN = 0xFF7BE03C;
+    public static final int COLOR_AMBER = 0xFFFFB800;
+    public static final int COLOR_BLUE = 0xFF3BA4FF;
 
-    private static final int COLOR_BG = 0xFF0B0D10;
-    private static final int COLOR_FACE = 0xFF14171C;
-    private static final int COLOR_RIM = 0xFF2A2F36;
-    private static final int COLOR_TRACK = 0xFF333941;
-    private static final int COLOR_TEXT = 0xFFF2F4F7;
-    private static final int COLOR_DIM = 0xFF8A929C;
-    private static final int COLOR_RED = 0xFFE5222B;
-    private static final int COLOR_NEEDLE = 0xFFFF7A00; // orange
-    private static final int COLOR_HUB = 0xFF1D2127;
+    public static final int DOT_OK = COLOR_GREEN;
+    public static final int DOT_BUSY = COLOR_AMBER;
+    public static final int DOT_ERROR = COLOR_RED;
 
-    /** Gauge sweep in canvas degrees (0 = 3 o'clock, clockwise). */
-    private static final float START_ANGLE = 135f;
-    private static final float SWEEP_ANGLE = 270f;
-    /** Needle smoothing time constant. */
+    /** The rev band is a little longer than MAX_RPM so the last number is not cut off. */
+    private static final float SCALE_RPM = MAX_RPM + 600f;
+    /** Rev band smoothing time constant. */
     private static final float SMOOTH_MS = 70f;
+    /** Width / height of the layout; wider screens get more room, taller ones black bars. */
+    private static final float MIN_ASPECT = 2.2f;
+
+    private static final long BOOT_FLASH_MS = 430;
+    private static final long BOOT_FLASH_ON_MS = 280;
+    private static final int BOOT_FLASHES = 4;
+    private static final long BOOT_TOTAL_MS = BOOT_FLASH_MS * BOOT_FLASHES + 900;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path needle = new Path();
-    private final RectF arc = new RectF();
-
-    private final Typeface numberFont = Typeface.create("sans-serif-condensed", Typeface.BOLD);
-    private final Typeface labelFont = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private final StrokeFont font = new StrokeFont();
+    private final Path path = new Path();
+    private final RectF rect = new RectF();
+    private final RectF menuRect = new RectF();
+    private final Paint bootText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect textBounds = new Rect();
+    private final Calendar clock = Calendar.getInstance();
+    private final Runnable clockTick = this::invalidate;
 
     private boolean live;
-    private float targetRpm;
+    private Telemetry data = new Telemetry();
     private float shownRpm;
-    private float speedKmh;
     private String status = "";
     private int statusColor = DOT_BUSY;
     private long lastFrameMs;
+
+    private long bootStartMs;
+    private boolean bootPreview;
+    private boolean menuVisible;
+    private float downX = -1f;
+    private float downY = -1f;
+
+    // Layout of the current frame.
+    private float w;
+    private float u;      // layout unit = height of the dash area
+    private float top;    // top of the dash area
+    private float m;      // outer margin
+    private float cx;
+    private float bandTop;
+    private float bandH;
+    private float bandOuter;
+    private float bandInner;
 
     public DashView(Context context) {
         super(context);
         fill.setStyle(Paint.Style.FILL);
         stroke.setStyle(Paint.Style.STROKE);
-        text.setTextAlign(Paint.Align.CENTER);
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        // Heavy condensed grotesque, the closest built-in match to the READY TO RACE lettering.
+        bootText.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
+        bootText.setFakeBoldText(true);
+        bootText.setLetterSpacing(0.02f);
+        bootText.setTextScaleX(0.9f);
+        bootText.setTextAlign(Paint.Align.CENTER);
+        bootText.setColor(COLOR_ORANGE);
     }
 
     /** New telemetry sample. */
-    public void setValues(float rpm, float speedKmh) {
-        this.targetRpm = Math.max(0f, rpm);
-        this.speedKmh = Math.max(0f, speedKmh);
+    public void setTelemetry(Telemetry t) {
+        if (t == null) return;
+        data = t;
         invalidate();
     }
 
-    /** live = false shows dashes instead of numbers and parks the needle at zero. */
+    /** live = false shows ghost digits and dashes and empties the rev band. */
     public void setLive(boolean live) {
         if (this.live == live) return;
         this.live = live;
-        if (!live) {
-            targetRpm = 0f;
-            speedKmh = 0f;
-        }
+        if (!live) data = new Telemetry();
         invalidate();
     }
 
@@ -89,45 +125,113 @@ public final class DashView extends View {
         invalidate();
     }
 
-    /** Skip the needle animation (used for tests / screenshots). */
+    /** Skip the rev band animation (used for tests / screenshots). */
     public void snap() {
-        shownRpm = targetRpm;
+        shownRpm = live ? Math.min(data.rpm, MAX_RPM) : 0f;
         lastFrameMs = 0;
         invalidate();
     }
 
-    private static float angleFor(float rpm) {
-        float clamped = Math.max(0f, Math.min(MAX_RPM, rpm));
-        return START_ANGLE + SWEEP_ANGLE * clamped / MAX_RPM;
+    /** Shows the loading screen permanently (used for tests / screenshots). */
+    public void setBootPreview(boolean on) {
+        bootPreview = on;
+        invalidate();
+    }
+
+    /** Ends the loading screen early. @return true if it was showing */
+    public boolean skipBoot() {
+        if (!booting()) return false;
+        bootStartMs = 0;
+        invalidate();
+        return true;
+    }
+
+    /** True if the last touch landed on the MENU button while it was showing. */
+    public boolean isMenuTouch() {
+        if (!menuVisible || booting()) return false;
+        float slop = menuRect.height() * 0.6f;
+        return downX >= menuRect.left - slop && downX <= menuRect.right + slop
+                && downY >= menuRect.top - slop && downY <= menuRect.bottom + slop;
     }
 
     @Override
-    protected void onDraw(Canvas canvas) {
-        final int w = getWidth();
-        final int h = getHeight();
-        if (w == 0 || h == 0) return;
+    public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+        }
+        return super.onTouchEvent(event);
+    }
 
-        stepAnimation();
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        bootStartMs = SystemClock.uptimeMillis();
+    }
+
+    private boolean booting() {
+        return bootPreview
+                || (bootStartMs != 0 && SystemClock.uptimeMillis() - bootStartMs < BOOT_TOTAL_MS);
+    }
+
+    /** X position of an engine speed on the left half of the rev band (same geometry the view draws). */
+    float revX(float rpm) {
+        float clamped = Math.max(0f, Math.min(MAX_RPM, rpm));
+        return bandOuter + (bandInner - bandOuter) * clamped / SCALE_RPM;
+    }
+
+    /** Vertical position inside the rev band that is free of numbers and ticks. */
+    float revSampleY() {
+        return bandTop + bandH * 0.25f;
+    }
+
+    // ------------------------------------------------------------------ draw
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        final int width = getWidth();
+        final int height = getHeight();
+        if (width == 0 || height == 0) return;
+
         canvas.drawColor(COLOR_BG);
 
-        final float pad = h * 0.04f;
-        final float r = Math.min(h - 2f * pad, w * 0.56f) / 2f;
-        final float cx = pad + r;
-        final float cy = h / 2f;
+        w = width;
+        u = Math.min(height, width / MIN_ASPECT);
+        top = (height - u) / 2f;
+        m = u * 0.04f;
+        cx = w / 2f;
+        bandTop = top + u * 0.16f;
+        bandH = u * 0.12f;
+        bandOuter = m;
+        bandInner = cx - u * 0.23f;
 
-        drawTacho(canvas, cx, cy, r);
+        if (booting()) {
+            drawBoot(canvas);
+            if (!bootPreview) postInvalidateOnAnimation();
+            return;
+        }
 
-        final float panelLeft = cx + r + pad;
-        final float panelRight = w - pad;
-        drawSpeed(canvas, panelLeft, panelRight, cy, h);
-        drawStatus(canvas, panelLeft, panelRight, pad, h);
+        stepAnimation();
+
+        drawTopRow(canvas);
+        drawRevBand(canvas, false);
+        drawRevBand(canvas, true);
+        drawGear(canvas);
+        drawLeftBlock(canvas);
+        drawRightBlock(canvas);
+        drawBottomRow(canvas);
+
+        // Keep the clock running while nothing else changes.
+        removeCallbacks(clockTick);
+        postDelayed(clockTick, 15000);
     }
 
     private void stepAnimation() {
         long now = SystemClock.uptimeMillis();
-        float diff = targetRpm - shownRpm;
+        float target = live ? Math.min(data.rpm, MAX_RPM) : 0f;
+        float diff = target - shownRpm;
         if (Math.abs(diff) < 2f) {
-            shownRpm = targetRpm;
+            shownRpm = target;
             lastFrameMs = 0;
             return;
         }
@@ -139,145 +243,487 @@ public final class DashView extends View {
         postInvalidateOnAnimation();
     }
 
-    private void drawTacho(Canvas canvas, float cx, float cy, float r) {
-        // Face and rim
-        fill.setColor(COLOR_FACE);
-        canvas.drawCircle(cx, cy, r, fill);
-        stroke.setStrokeCap(Paint.Cap.BUTT);
-        stroke.setColor(COLOR_RIM);
-        stroke.setStrokeWidth(r * 0.02f);
-        canvas.drawCircle(cx, cy, r - r * 0.01f, stroke);
+    // ---------------------------------------------------------- loading screen
 
-        // Scale arc: grey track, red from 10 to 12, bright fill up to the current rpm
-        final float arcR = r * 0.89f;
-        final float arcW = r * 0.055f;
-        final float redStart = angleFor(REDLINE_RPM);
-        arc.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR);
-        stroke.setStrokeWidth(arcW);
-        stroke.setColor(COLOR_TRACK);
-        canvas.drawArc(arc, START_ANGLE, redStart - START_ANGLE, false, stroke);
-        stroke.setColor(COLOR_RED);
-        canvas.drawArc(arc, redStart, START_ANGLE + SWEEP_ANGLE - redStart, false, stroke);
+    /** READY TO RACE in the heavy condensed lettering of the KTM slogan. */
+    private void drawBoot(Canvas canvas) {
+        long t = bootPreview ? BOOT_TOTAL_MS : SystemClock.uptimeMillis() - bootStartMs;
+        boolean flashing = t < BOOT_FLASH_MS * BOOT_FLASHES;
+        if (flashing && t % BOOT_FLASH_MS >= BOOT_FLASH_ON_MS) return;
+
+        final String slogan = "READY TO RACE";
+        final float cap = u * 0.2f;
+        bootText.setTextSize(100f);
+        bootText.getTextBounds("H", 0, 1, textBounds);
+        float size = 100f * cap / textBounds.height();
+        bootText.setTextSize(size);
+        float maxW = w - 6f * m;
+        float textW = bootText.measureText(slogan);
+        if (textW > maxW) bootText.setTextSize(size * maxW / textW);
+        bootText.getTextBounds("H", 0, 1, textBounds);
+        canvas.drawText(slogan, cx, top + u * 0.5f + textBounds.height() / 2f, bootText);
+    }
+
+    // ----------------------------------------------------------------- top row
+
+    private void drawTopRow(Canvas canvas) {
+        final float rowTop = top + u * 0.04f;
+        final float rowH = u * 0.075f;
+        final float cap = u * 0.03f;
+        final float baseline = rowTop + rowH / 2f + cap / 2f;
+        float x = m;
+
+        // MENU (settings) button, only while the bike stands still.
+        menuVisible = !live || data.speedTenths < 5;
+        menuRect.set(x, rowTop, x + u * 0.16f, rowTop + rowH);
+        if (menuVisible) {
+            stroke.setColor(COLOR_WHITE);
+            stroke.setStrokeWidth(u * 0.005f);
+            canvas.drawRoundRect(menuRect, u * 0.014f, u * 0.014f, stroke);
+            font.draw(canvas, "MENU", menuRect.centerX(), baseline, cap, COLOR_WHITE, 0, true);
+        }
+        x = menuRect.right + u * 0.045f;
+
+        clock.setTimeInMillis(System.currentTimeMillis());
+        String time = String.format(Locale.ROOT, "%02d:%02d",
+                clock.get(Calendar.HOUR_OF_DAY), clock.get(Calendar.MINUTE));
+        font.draw(canvas, time, x, baseline, cap, COLOR_WHITE, -1, false);
+        x += font.measure("00:00", cap, false) + u * 0.045f;
+
+        // Tell-tales, right aligned.
+        final float icon = rowH;
+        final float gap = u * 0.032f;
+        float ix = w - m - icon;
+        boolean hot = live && data.coolantC != Telemetry.UNKNOWN && data.coolantC >= COOLANT_HOT_C;
+        drawCoolantIcon(canvas, ix, rowTop, icon, hot ? COLOR_RED : COLOR_GHOST);
+        ix -= icon + gap;
+        drawCruiseIcon(canvas, ix, rowTop, icon, live && data.flag(Telemetry.FLAG_CRUISE_ON) ? COLOR_GREEN : COLOR_GHOST);
+        ix -= icon + gap;
+        boolean absOff = live && data.flags != Telemetry.UNKNOWN && !data.flag(Telemetry.FLAG_ABS_ON);
+        drawBadgeIcon(canvas, ix, rowTop, icon, "ABS", absOff ? COLOR_AMBER : COLOR_GHOST);
+        ix -= icon + gap;
+        boolean tcOff = live && data.flags != Telemetry.UNKNOWN && !data.flag(Telemetry.FLAG_TC_ON);
+        drawBadgeIcon(canvas, ix, rowTop, icon, "TC", tcOff ? COLOR_AMBER : COLOR_GHOST);
+        ix -= icon + gap;
+        drawWarningIcon(canvas, ix, rowTop, icon, live && data.flag(Telemetry.FLAG_WARNING) ? COLOR_RED : COLOR_GHOST);
+        ix -= icon * 1.25f + gap;
+        drawEngineIcon(canvas, ix, rowTop, icon, live && data.flag(Telemetry.FLAG_CHECK_ENGINE) ? COLOR_AMBER : COLOR_GHOST);
+
+        // Link status between the clock and the tell-tales.
+        if (!status.isEmpty()) {
+            String label = status.toUpperCase(Locale.ROOT);
+            float sCap = u * 0.024f;
+            float dot = sCap * 0.42f;
+            float room = ix - gap - x - 3f * dot;
+            float textW = font.measure(label, sCap, false);
+            if (textW > room && room > 0f) sCap *= room / textW;
+            float sBase = rowTop + rowH / 2f + sCap / 2f;
+            fill.setColor(statusColor);
+            canvas.drawCircle(x + dot, rowTop + rowH / 2f, dot, fill);
+            font.draw(canvas, label, x + 3f * dot, sBase, sCap,
+                    statusColor == DOT_ERROR ? COLOR_RED : COLOR_GREY, -1, false);
+        }
+    }
+
+    private void iconStroke(int color, float size) {
+        stroke.setColor(color);
+        stroke.setStrokeWidth(size * 0.085f);
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+    }
+
+    /** Engine outline (malfunction indicator), 1.25 x size wide. */
+    private void drawEngineIcon(Canvas canvas, float x, float y, float size, int color) {
+        float k = size / 8f;
+        iconStroke(color, size);
+        path.rewind();
+        path.moveTo(x + 2f * k, y + 3.1f * k);
+        path.lineTo(x + 3.4f * k, y + 3.1f * k);
+        path.lineTo(x + 3.4f * k, y + 2.3f * k);
+        path.lineTo(x + 6.4f * k, y + 2.3f * k);
+        path.lineTo(x + 6.4f * k, y + 3.1f * k);
+        path.lineTo(x + 7.6f * k, y + 3.1f * k);
+        path.lineTo(x + 7.6f * k, y + 4f * k);
+        path.lineTo(x + 8.6f * k, y + 4f * k);
+        path.lineTo(x + 8.6f * k, y + 3.3f * k);
+        path.lineTo(x + 9.5f * k, y + 3.3f * k);
+        path.lineTo(x + 9.5f * k, y + 6.6f * k);
+        path.lineTo(x + 8.6f * k, y + 6.6f * k);
+        path.lineTo(x + 8.6f * k, y + 5.9f * k);
+        path.lineTo(x + 7.6f * k, y + 5.9f * k);
+        path.lineTo(x + 7.6f * k, y + 7f * k);
+        path.lineTo(x + 4f * k, y + 7f * k);
+        path.lineTo(x + 3.2f * k, y + 6.2f * k);
+        path.lineTo(x + 2f * k, y + 6.2f * k);
+        path.close();
+        path.moveTo(x + 0.6f * k, y + 3.7f * k);
+        path.lineTo(x + 0.6f * k, y + 5.7f * k);
+        path.moveTo(x + 0.6f * k, y + 4.7f * k);
+        path.lineTo(x + 2f * k, y + 4.7f * k);
+        path.moveTo(x + 4f * k, y + 1.2f * k);
+        path.lineTo(x + 5.8f * k, y + 1.2f * k);
+        path.moveTo(x + 4.9f * k, y + 1.2f * k);
+        path.lineTo(x + 4.9f * k, y + 2.3f * k);
+        canvas.drawPath(path, stroke);
+    }
+
+    /** General warning: triangle with exclamation mark. */
+    private void drawWarningIcon(Canvas canvas, float x, float y, float size, int color) {
+        float k = size / 8f;
+        iconStroke(color, size);
+        path.rewind();
+        path.moveTo(x + 4f * k, y + 0.9f * k);
+        path.lineTo(x + 7.7f * k, y + 7.2f * k);
+        path.lineTo(x + 0.3f * k, y + 7.2f * k);
+        path.close();
+        path.moveTo(x + 4f * k, y + 3.2f * k);
+        path.lineTo(x + 4f * k, y + 5f * k);
+        path.moveTo(x + 4f * k, y + 6f * k);
+        path.lineTo(x + 4f * k, y + 6.1f * k);
+        canvas.drawPath(path, stroke);
+    }
+
+    /** Round badge with letters (TC, ABS). */
+    private void drawBadgeIcon(Canvas canvas, float x, float y, float size, String label, int color) {
+        iconStroke(color, size);
+        float r = size * 0.46f;
+        canvas.drawCircle(x + size / 2f, y + size / 2f, r, stroke);
+        float cap = size * 0.26f;
+        float maxW = r * 1.45f;
+        float textW = font.measure(label, cap, true);
+        if (textW > maxW) cap *= maxW / textW;
+        font.draw(canvas, label, x + size / 2f, y + size / 2f + cap / 2f, cap, color, 0, true);
+    }
+
+    /** Cruise control: speedometer with a set-speed marker. */
+    private void drawCruiseIcon(Canvas canvas, float x, float y, float size, int color) {
+        float k = size / 8f;
+        iconStroke(color, size);
+        rect.set(x + 0.7f * k, y + 1.6f * k, x + 7.3f * k, y + 8.2f * k);
+        canvas.drawArc(rect, 160f, 220f, false, stroke);
+        path.rewind();
+        path.moveTo(x + 4f * k, y + 4.9f * k);
+        path.lineTo(x + 5.9f * k, y + 3.1f * k);
+        path.moveTo(x + 3.1f * k, y + 0.3f * k);
+        path.lineTo(x + 4f * k, y + 1.3f * k);
+        path.lineTo(x + 4.9f * k, y + 0.3f * k);
+        canvas.drawPath(path, stroke);
+        fill.setColor(color);
+        canvas.drawCircle(x + 4f * k, y + 4.9f * k, 0.55f * k, fill);
+    }
+
+    /** Coolant temperature: thermometer standing in liquid. */
+    private void drawCoolantIcon(Canvas canvas, float x, float y, float size, int color) {
+        float k = size / 8f;
+        iconStroke(color, size);
+        path.rewind();
+        path.moveTo(x + 4f * k, y + 0.7f * k);
+        path.lineTo(x + 4f * k, y + 4.6f * k);
+        path.moveTo(x + 4f * k, y + 1.3f * k);
+        path.lineTo(x + 5.7f * k, y + 1.3f * k);
+        path.moveTo(x + 4f * k, y + 2.9f * k);
+        path.lineTo(x + 5.7f * k, y + 2.9f * k);
+        // Waves
+        path.moveTo(x + 0.4f * k, y + 6.6f * k);
+        path.quadTo(x + 1.3f * k, y + 7.8f * k, x + 2.2f * k, y + 6.6f * k);
+        path.moveTo(x + 5.8f * k, y + 6.6f * k);
+        path.quadTo(x + 6.7f * k, y + 7.8f * k, x + 7.6f * k, y + 6.6f * k);
+        canvas.drawPath(path, stroke);
+        fill.setColor(color);
+        canvas.drawCircle(x + 4f * k, y + 5.6f * k, 1.15f * k, fill);
+    }
+
+    // ---------------------------------------------------------------- rev band
+
+    /** One half of the mirrored rev band; both halves grow from the screen edge towards the gear. */
+    private void drawRevBand(Canvas canvas, boolean mirrored) {
+        final float bottom = bandTop + bandH;
+        final float thin = Math.max(1f, u * 0.003f);
+        final boolean overRev = shownRpm >= REDLINE_RPM;
+        final float xNow = side(revX(shownRpm), mirrored);
+        final float xOuter = side(bandOuter, mirrored);
+        final float xInner = side(bandInner, mirrored);
+        final float xRed = side(revX(REDLINE_RPM - 500), mirrored);
+
+        // Fill up to the current engine speed.
         if (shownRpm > 0f) {
-            float litEnd = Math.min(angleFor(shownRpm), redStart);
-            stroke.setColor(COLOR_TEXT);
-            canvas.drawArc(arc, START_ANGLE, litEnd - START_ANGLE, false, stroke);
+            fill.setColor(overRev ? COLOR_RED : COLOR_ORANGE);
+            canvas.drawRect(Math.min(xOuter, xNow), bandTop, Math.max(xOuter, xNow), bottom, fill);
         }
 
-        // Ticks every 500 rpm, numbers every 1000 rpm
-        text.setTypeface(numberFont);
-        text.setTextSize(r * 0.16f);
-        final float numberDrop = -(text.ascent() + text.descent()) / 2f;
-        for (int rpm = 0; rpm <= MAX_RPM; rpm += 500) {
-            boolean major = rpm % 1000 == 0;
-            boolean red = rpm >= REDLINE_RPM;
-            double a = Math.toRadians(angleFor(rpm));
-            float cos = (float) Math.cos(a);
-            float sin = (float) Math.sin(a);
-            float outer = r * 0.84f;
-            float inner = r * (major ? 0.72f : 0.78f);
-            stroke.setStrokeWidth(r * (major ? 0.022f : 0.011f));
-            stroke.setColor(red ? COLOR_RED : (major ? COLOR_TEXT : COLOR_DIM));
-            canvas.drawLine(cx + cos * inner, cy + sin * inner, cx + cos * outer, cy + sin * outer, stroke);
-            if (major) {
-                text.setColor(red ? COLOR_RED : COLOR_TEXT);
-                float nr = r * 0.59f;
-                canvas.drawText(String.valueOf(rpm / 1000), cx + cos * nr, cy + sin * nr + numberDrop, text);
+        // Frame: top and bottom rule, red bracket around the redline.
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+        stroke.setStrokeWidth(thin);
+        stroke.setColor(COLOR_LINE);
+        canvas.drawLine(xOuter, bandTop, xRed, bandTop, stroke);
+        canvas.drawLine(xOuter, bottom, xRed, bottom, stroke);
+        stroke.setColor(COLOR_RED);
+        stroke.setStrokeWidth(thin * 2f);
+        rect.set(Math.min(xRed, xInner), bandTop, Math.max(xRed, xInner), bottom);
+        canvas.drawRect(rect, stroke);
+
+        // Ticks and numbers every 1000 rpm.
+        final float cap = bandH * 0.22f;
+        final float baseline = bandTop + bandH / 2f + cap / 2f;
+        final float tick = bandH * 0.16f;
+        for (int k = 1; k <= MAX_RPM / 1000; k++) {
+            float x = side(revX(k * 1000f), mirrored);
+            boolean passed = shownRpm >= k * 1000f;
+            boolean red = k * 1000 >= REDLINE_RPM;
+            int color = passed ? COLOR_BG : (red ? COLOR_RED : COLOR_GREY);
+            stroke.setColor(passed ? COLOR_BG : (red ? COLOR_RED : COLOR_LINE));
+            stroke.setStrokeWidth(thin * 1.5f);
+            canvas.drawLine(x, bandTop, x, bandTop + tick, stroke);
+            canvas.drawLine(x, bottom - tick, x, bottom, stroke);
+            font.draw(canvas, String.valueOf(k), x, baseline, cap, color, 0, true);
+        }
+
+        // Cursor at the current engine speed.
+        if (shownRpm > 0f) {
+            stroke.setColor(COLOR_WHITE);
+            stroke.setStrokeWidth(u * 0.006f);
+            canvas.drawLine(xNow, bandTop - u * 0.012f, xNow, bottom + u * 0.012f, stroke);
+        }
+
+        // Captions under the outer ends: rpm readout on the left, unit on the right.
+        final float subCap = u * 0.022f;
+        final float subBase = bottom + u * 0.05f;
+        if (!mirrored) {
+            String rpmText = live ? (Math.round(data.rpm / 10f) * 10) + " RPM" : "---- RPM";
+            font.draw(canvas, rpmText, xOuter, subBase, subCap, COLOR_GREY, -1, false);
+        } else {
+            font.draw(canvas, "X1000 RPM", xOuter, subBase, subCap, COLOR_GREY, 1, false);
+        }
+    }
+
+    private float side(float x, boolean mirrored) {
+        return mirrored ? w - x : x;
+    }
+
+    // -------------------------------------------------------------------- gear
+
+    private void drawGear(Canvas canvas) {
+        float cap = u * 0.46f;
+        float baseline = bandTop + cap;
+        String text = "-";
+        int color = COLOR_GHOST;
+        if (live && data.gear != Telemetry.UNKNOWN) {
+            if (data.gear == 0) {
+                text = "N";
+                color = COLOR_GREEN;
+            } else {
+                text = String.valueOf(data.gear);
+                color = data.rpm >= REDLINE_RPM ? COLOR_RED : COLOR_ORANGE;
             }
         }
+        if (color == COLOR_GHOST) {
+            // No gear information: a small dash instead of a huge one.
+            baseline -= cap * 0.3f;
+            cap *= 0.4f;
+        }
+        font.drawHeavy(canvas, text, cx, baseline, cap, color, 0);
+    }
 
-        // Captions and digital rpm (in the open gap at the bottom of the dial)
-        text.setTypeface(labelFont);
-        text.setColor(COLOR_DIM);
-        text.setTextSize(r * 0.075f);
-        canvas.drawText("x1000 r/min", cx, cy - r * 0.26f, text);
-        canvas.drawText("RPM", cx, cy + r * 0.82f, text);
+    // -------------------------------------------------------------- left block
 
-        text.setTypeface(numberFont);
-        text.setTextSize(r * 0.21f);
-        text.setColor(live && targetRpm >= REDLINE_RPM ? COLOR_RED : COLOR_TEXT);
-        String rpmText = live ? String.valueOf(Math.round(targetRpm / 10f) * 10) : "- - - -";
-        canvas.drawText(rpmText, cx, cy + r * 0.69f, text);
+    /** Lean angle, traction control and ABS. */
+    private void drawLeftBlock(Canvas canvas) {
+        final float baseline = top + u * 0.62f;
+        final float cap = u * 0.135f;
+        final float labelCap = u * 0.022f;
+        boolean known = live && data.leanDeg != Telemetry.UNKNOWN;
+        int lean = known ? Math.max(-99, Math.min(99, data.leanDeg)) : 0;
 
-        // Needle (orange), built pointing along +x then rotated into place
-        final float tip = r * 0.80f;
-        final float tail = r * 0.16f;
-        final float halfBase = r * 0.028f;
-        final float halfTip = r * 0.007f;
-        needle.rewind();
-        needle.moveTo(cx - tail, cy - halfBase);
-        needle.lineTo(cx + tip, cy - halfTip);
-        needle.lineTo(cx + tip, cy + halfTip);
-        needle.lineTo(cx - tail, cy + halfBase);
-        needle.close();
+        font.draw(canvas, "LEAN ANGLE", m, baseline - cap - u * 0.03f, labelCap, COLOR_GREY, -1, false);
+
+        // Two fixed digit places so the number does not jump around.
+        float adv = font.digitAdvanceHeavy(cap);
+        String digits = String.format(Locale.ROOT, "%02d", Math.abs(lean));
+        for (int i = 0; i < 2; i++) {
+            boolean ghost = !known || (i == 0 && digits.charAt(0) == '0');
+            font.drawHeavy(canvas, digits.substring(i, i + 1), m + i * adv, baseline, cap,
+                    ghost ? COLOR_GHOST : COLOR_WHITE, -1);
+        }
+        float x = m + 2f * adv;
+        font.draw(canvas, "°", x, baseline - cap + cap * 0.45f, cap * 0.45f,
+                known ? COLOR_WHITE : COLOR_GHOST, -1, true);
+
+        drawLeanIcon(canvas, x + u * 0.065f, baseline, u * 0.11f, lean, known);
+        if (known && lean != 0) {
+            font.draw(canvas, lean < 0 ? "LEFT" : "RIGHT", m, baseline + u * 0.055f, labelCap,
+                    COLOR_ORANGE, -1, false);
+        }
+
+        // Rider aid boxes, right aligned to the end of the rev band.
+        final float boxW = u * 0.2f;
+        final float boxGap = u * 0.02f;
+        final float boxTop = baseline - u * 0.18f;
+        boolean flags = live && data.flags != Telemetry.UNKNOWN;
+        drawBox(canvas, bandInner - boxW, boxTop, bandInner, baseline, "ABS",
+                onOff(flags, data.flag(Telemetry.FLAG_ABS_ON)), offColor(flags, data.flag(Telemetry.FLAG_ABS_ON)));
+        drawBox(canvas, bandInner - 2f * boxW - boxGap, boxTop, bandInner - boxW - boxGap, baseline, "TRACTION",
+                onOff(flags, data.flag(Telemetry.FLAG_TC_ON)), offColor(flags, data.flag(Telemetry.FLAG_TC_ON)));
+    }
+
+    private static String onOff(boolean known, boolean on) {
+        return !known ? "--" : (on ? "ON" : "OFF");
+    }
+
+    /** Rider aids: white when on, amber when switched off. */
+    private static int offColor(boolean known, boolean on) {
+        return !known ? COLOR_GHOST : (on ? COLOR_WHITE : COLOR_AMBER);
+    }
+
+    /** Bike seen from behind, tilted by the lean angle, standing on a ground line. */
+    private void drawLeanIcon(Canvas canvas, float centerX, float ground, float size, int lean, boolean known) {
+        int color = known ? COLOR_WHITE : COLOR_GHOST;
+        stroke.setStrokeCap(Paint.Cap.ROUND);
+        stroke.setColor(COLOR_LINE);
+        stroke.setStrokeWidth(size * 0.035f);
+        canvas.drawLine(centerX - size * 0.5f, ground, centerX + size * 0.5f, ground, stroke);
+
         canvas.save();
-        canvas.rotate(angleFor(shownRpm), cx, cy);
-        fill.setColor(COLOR_NEEDLE);
-        canvas.drawPath(needle, fill);
+        canvas.rotate(Math.max(-60, Math.min(60, lean)), centerX, ground);
+        fill.setColor(color);
+        // Tyre
+        rect.set(centerX - size * 0.085f, ground - size * 0.46f, centerX + size * 0.085f, ground);
+        canvas.drawRoundRect(rect, size * 0.08f, size * 0.08f, fill);
+        // Tail and rider
+        rect.set(centerX - size * 0.16f, ground - size * 0.74f, centerX + size * 0.16f, ground - size * 0.5f);
+        canvas.drawRoundRect(rect, size * 0.06f, size * 0.06f, fill);
+        canvas.drawCircle(centerX, ground - size * 0.88f, size * 0.105f, fill);
+        // Handlebar
+        stroke.setColor(color);
+        stroke.setStrokeWidth(size * 0.05f);
+        canvas.drawLine(centerX - size * 0.33f, ground - size * 0.66f, centerX + size * 0.33f, ground - size * 0.66f, stroke);
         canvas.restore();
-
-        // Hub
-        fill.setColor(COLOR_HUB);
-        canvas.drawCircle(cx, cy, r * 0.085f, fill);
-        stroke.setColor(COLOR_NEEDLE);
-        stroke.setStrokeWidth(r * 0.02f);
-        canvas.drawCircle(cx, cy, r * 0.085f, stroke);
     }
 
-    private void drawSpeed(Canvas canvas, float left, float right, float cy, int h) {
-        final float panelW = right - left;
-        if (panelW <= 0f) return;
-        final float px = (left + right) / 2f;
-
-        String speedText = live ? String.valueOf(Math.round(speedKmh)) : "- -";
-        text.setTypeface(numberFont);
-        text.setColor(COLOR_TEXT);
-        float size = h * 0.50f;
-        text.setTextSize(size);
-        // Reserve room for three digits so the number does not change size while riding
-        float needed = Math.max(text.measureText("888"), text.measureText(speedText));
-        if (needed > panelW * 0.92f) {
-            size *= panelW * 0.92f / needed;
-            text.setTextSize(size);
-        }
-        float baseline = cy - (text.ascent() + text.descent()) / 2f - size * 0.06f;
-        canvas.drawText(speedText, px, baseline, text);
-
-        text.setTypeface(labelFont);
-        text.setColor(COLOR_DIM);
-        text.setTextSize(size * 0.17f);
-        canvas.drawText("km/h", px, baseline + size * 0.27f, text);
+    /** KTM style info box: thin frame, small caption on top, bold value below. */
+    private void drawBox(Canvas canvas, float l, float t, float r, float b, String label, String value, int valueColor) {
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+        stroke.setColor(COLOR_LINE);
+        stroke.setStrokeWidth(Math.max(1f, u * 0.004f));
+        rect.set(l, t, r, b);
+        canvas.drawRoundRect(rect, u * 0.012f, u * 0.012f, stroke);
+        float pad = u * 0.022f;
+        float labelCap = u * 0.022f;
+        font.draw(canvas, label, l + pad, t + pad + labelCap, labelCap, COLOR_GREY, -1, false);
+        font.draw(canvas, value, l + pad, b - pad, u * 0.052f, valueColor, -1, true);
     }
 
-    private void drawStatus(Canvas canvas, float left, float right, float pad, int h) {
-        if (status.isEmpty()) return;
-        final float panelW = right - left;
-        if (panelW <= 0f) return;
+    // ------------------------------------------------------------- right block
 
-        text.setTypeface(labelFont);
-        text.setColor(COLOR_DIM);
-        float size = h * 0.05f;
-        text.setTextSize(size);
-        String label = status.toUpperCase(Locale.ROOT);
-        float dot = size * 0.34f;
-        float gap = size * 0.5f;
-        float total = text.measureText(label) + 2f * dot + gap;
-        if (total > panelW) {
-            float k = panelW / total;
-            size *= k;
-            dot *= k;
-            gap *= k;
-            text.setTextSize(size);
-            total = panelW;
+    /** Cruise control and speed. */
+    private void drawRightBlock(Canvas canvas) {
+        final float baseline = top + u * 0.62f;
+        final float boxLeft = w - bandInner;
+        boolean flags = live && data.flags != Telemetry.UNKNOWN;
+        boolean cruise = data.flag(Telemetry.FLAG_CRUISE_ON);
+        drawBox(canvas, boxLeft, baseline - u * 0.18f, boxLeft + u * 0.2f, baseline, "CRUISE",
+                onOff(flags, cruise), !flags ? COLOR_GHOST : (cruise ? COLOR_GREEN : COLOR_GREY));
+
+        // Three fixed digit places; leading zeros stay visible as ghost digits.
+        final float cap = u * 0.2f;
+        final float adv = font.digitAdvanceHeavy(cap);
+        int kmh = live ? Math.min(999, Math.round(data.speedKmh())) : 0;
+        String digits = String.format(Locale.ROOT, "%03d", kmh);
+        float x = w - m - 3f * adv + (adv - font.measureHeavy("0", cap));
+        boolean leading = true;
+        for (int i = 0; i < 3; i++) {
+            if (digits.charAt(i) != '0' || i == 2) leading = false;
+            boolean ghost = !live || leading;
+            font.drawHeavy(canvas, digits.substring(i, i + 1), x + i * adv, baseline, cap,
+                    ghost ? COLOR_GHOST : COLOR_WHITE, -1);
         }
-        float x = (left + right) / 2f - total / 2f;
-        float baseline = pad + h * 0.075f;
-        float mid = baseline + (text.ascent() + text.descent()) / 2f;
+        font.draw(canvas, "km/h", w - m, baseline + u * 0.065f, u * 0.035f, COLOR_GREY, 1, false);
+    }
 
-        fill.setColor(statusColor);
-        canvas.drawCircle(x + dot, mid, dot, fill);
-        text.setTextAlign(Paint.Align.LEFT);
-        canvas.drawText(label, x + 2f * dot + gap, baseline, text);
-        text.setTextAlign(Paint.Align.CENTER);
+    // -------------------------------------------------------------- bottom row
+
+    /** Fuel level, odometer and coolant temperature. */
+    private void drawBottomRow(Canvas canvas) {
+        final float cap = u * 0.04f;
+        final float baseline = top + u * 0.9f;
+        final float mid = baseline - cap / 2f;
+        final float icon = u * 0.06f;
+        final float barLen = u * 0.36f;
+        final float textRoom = font.measure("100%", cap, true);
+
+        // Fuel: icon, percentage, bar.
+        boolean fuelKnown = live && data.fuelPercent != Telemetry.UNKNOWN;
+        boolean fuelLow = fuelKnown && data.fuelPercent <= FUEL_LOW_PERCENT;
+        int fuelColor = !fuelKnown ? COLOR_GHOST : (fuelLow ? COLOR_AMBER : COLOR_WHITE);
+        drawFuelIcon(canvas, m, mid - icon / 2f, icon, fuelKnown ? fuelColor : COLOR_GREY);
+        float x = m + icon + u * 0.02f;
+        font.draw(canvas, fuelKnown ? data.fuelPercent + "%" : "--%", x, baseline, cap, fuelColor, -1, true);
+        x += textRoom + u * 0.03f;
+        drawBar(canvas, x, x + barLen, mid, fuelKnown ? data.fuelPercent / 100f : 0f, fuelColor);
+
+        // Coolant: bar, temperature, icon.
+        boolean tempKnown = live && data.coolantC != Telemetry.UNKNOWN;
+        int tempColor = COLOR_GHOST;
+        if (tempKnown) {
+            tempColor = data.coolantC >= COOLANT_HOT_C ? COLOR_RED : (data.coolantC < 50 ? COLOR_BLUE : COLOR_WHITE);
+        }
+        float right = w - m;
+        drawCoolantIcon(canvas, right - icon, mid - icon / 2f, icon, tempKnown ? tempColor : COLOR_GREY);
+        right -= icon + u * 0.02f;
+        String temp = (tempKnown ? String.valueOf(data.coolantC) : "--") + "°C";
+        font.draw(canvas, temp, right, baseline, cap, tempColor, 1, true);
+        right -= font.measure("100°C", cap, true) + u * 0.03f;
+        float fraction = tempKnown ? (data.coolantC - 40) / 80f : 0f;
+        drawBar(canvas, right - barLen, right, mid, fraction, tempColor);
+
+        // Odometer in the middle.
+        boolean odoKnown = live && data.odoTenthsKm != Telemetry.UNKNOWN;
+        String odo = odoKnown ? String.format(Locale.ROOT, "%06d", data.odoTenthsKm / 10) : "------";
+        float labelCap = u * 0.022f;
+        float odoW = font.measure(odo, cap, true);
+        float labelW = font.measure("ODO", labelCap, false);
+        float unitW = font.measure("km", labelCap, false);
+        float gap = u * 0.018f;
+        float ox = cx - (labelW + gap + odoW + gap + unitW) / 2f;
+        font.draw(canvas, "ODO", ox, baseline, labelCap, COLOR_GREY, -1, false);
+        ox += labelW + gap;
+        font.draw(canvas, odo, ox, baseline, cap, odoKnown ? COLOR_WHITE : COLOR_GHOST, -1, true);
+        ox += odoW + gap;
+        font.draw(canvas, "km", ox, baseline, labelCap, COLOR_GREY, -1, false);
+    }
+
+    /** Thin level bar with end marks, as under the KTM fuel and temperature readouts. */
+    private void drawBar(Canvas canvas, float l, float r, float y, float fraction, int color) {
+        float f = Math.max(0f, Math.min(1f, fraction));
+        float half = u * 0.007f;
+        fill.setColor(COLOR_GHOST);
+        canvas.drawRect(l, y - half, r, y + half, fill);
+        if (f > 0f) {
+            fill.setColor(color);
+            canvas.drawRect(l, y - half, l + (r - l) * f, y + half, fill);
+        }
+        stroke.setStrokeCap(Paint.Cap.BUTT);
+        stroke.setColor(COLOR_GREY);
+        stroke.setStrokeWidth(Math.max(1f, u * 0.004f));
+        canvas.drawLine(l, y - 3f * half, l, y + 3f * half, stroke);
+        canvas.drawLine(r, y - 3f * half, r, y + 3f * half, stroke);
+    }
+
+    private void drawFuelIcon(Canvas canvas, float x, float y, float size, int color) {
+        float k = size / 8f;
+        iconStroke(color, size);
+        path.rewind();
+        path.moveTo(x + 0.8f * k, y + 7.4f * k);
+        path.lineTo(x + 0.8f * k, y + 0.8f * k);
+        path.lineTo(x + 4.8f * k, y + 0.8f * k);
+        path.lineTo(x + 4.8f * k, y + 7.4f * k);
+        path.close();
+        path.moveTo(x + 4.8f * k, y + 3.6f * k);
+        path.lineTo(x + 6.1f * k, y + 3.6f * k);
+        path.lineTo(x + 6.1f * k, y + 6.6f * k);
+        path.lineTo(x + 7.4f * k, y + 6.6f * k);
+        path.lineTo(x + 7.4f * k, y + 2.6f * k);
+        path.lineTo(x + 6.2f * k, y + 1.2f * k);
+        canvas.drawPath(path, stroke);
+        fill.setColor(color);
+        canvas.drawRect(x + 1.8f * k, y + 1.9f * k, x + 3.8f * k, y + 3.6f * k, fill);
     }
 }

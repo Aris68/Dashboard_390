@@ -15,32 +15,77 @@ This is a specification with pointers, not finished firmware. For a longer walk-
 | Telemetry characteristic UUID | `4d6f746f-4461-7368-3339-300000000002` |
 | Characteristic properties | **NOTIFY** (READ optional) |
 | Descriptor | Client Characteristic Configuration `0x2902` (required) |
-| Payload | 4 bytes, little-endian (see below) |
+| Payload | 13 bytes, little-endian (see below); the first 4 alone also work |
 | Send rate | 10–20 Hz, continuously |
 | Pairing / bonding / PIN | none |
 
 ## Payload
 
-One notification = one packet of 4 bytes:
+One notification = one packet of **13 bytes**, little-endian:
 
-| Byte | Type | Meaning | Unit | Example |
+| Byte | Type | Meaning | Unit / coding | "Unknown" value |
 |---|---|---|---|---|
-| 0–1 | `uint16` LE | Engine speed | 1 rpm | 8600 rpm → `98 21` |
-| 2–3 | `uint16` LE | Rear wheel speed | 0.1 km/h | 97.3 km/h → 973 → `CD 03` |
+| 0–1 | `uint16` | Engine speed | 1 rpm | – |
+| 2–3 | `uint16` | Rear wheel speed | 0.1 km/h | – |
+| 4 | `uint8` | Gear | 0 = neutral, 1–6 | `0xFF` |
+| 5 | `uint8` | Fuel level | 0–100 % | `0xFF` |
+| 6 | `uint8` | Coolant temperature | °C + 40 (0 = −40 °C, 127 = 87 °C) | `0xFF` |
+| 7 | `int8` | Lean angle | degrees, negative = leaning left | `-128` (`0x80`) |
+| 8 | `uint8` | Status flags | bit field, see below | – |
+| 9–12 | `uint32` | Odometer | 0.1 km | `0xFFFFFFFF` |
 
-So 8600 rpm at 97.3 km/h is sent as `98 21 CD 03`.
+Status flags (byte 8), bit set = true:
+
+| Bit | Mask | Meaning | On the dash |
+|---|---|---|---|
+| 0 | `0x01` | Check engine (MIL) | amber engine symbol |
+| 1 | `0x02` | General warning | red warning triangle |
+| 2 | `0x04` | Traction control **enabled** | `TRACTION ON`; when clear: `OFF` + amber TC lamp |
+| 3 | `0x08` | ABS **enabled** | `ABS ON`; when clear: `OFF` + amber ABS lamp |
+| 4 | `0x10` | Cruise control **enabled** | `CRUISE ON` + green cruise symbol |
+| 5–7 | | reserved, send 0 | |
+
+Example: 8600 rpm, 97.3 km/h, 4th gear, 62 % fuel, 87 °C, 32° left, check engine on with
+TC and ABS enabled, 12 345.6 km is sent as
+
+`98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00`
 
 ```c
-uint16_t rpm     = engine_rpm;                        // 0..65535
-uint16_t speed10 = (uint16_t)(speed_kmh * 10.0f + 0.5f);
-uint8_t  pkt[4]  = { rpm & 0xFF, rpm >> 8, speed10 & 0xFF, speed10 >> 8 };
-// set characteristic value to pkt (4 bytes) and notify
+static void encode_packet(uint8_t p[13], uint16_t rpm, float speed_kmh, uint8_t gear,
+                          uint8_t fuel_percent, int coolant_c, int lean_deg,
+                          uint8_t flags, uint32_t odo_tenths_km)
+{
+    uint16_t speed10 = (uint16_t)(speed_kmh * 10.0f + 0.5f);
+    p[0] = rpm & 0xFF;      p[1] = rpm >> 8;
+    p[2] = speed10 & 0xFF;  p[3] = speed10 >> 8;
+    p[4] = gear;                          // 0 = N, 1..6, 0xFF = unknown
+    p[5] = fuel_percent;                  // 0..100, 0xFF = unknown
+    p[6] = (uint8_t)(coolant_c + 40);     // 0xFF = unknown
+    p[7] = (uint8_t)(int8_t)lean_deg;     // -128 = unknown
+    p[8] = flags;
+    p[9]  = odo_tenths_km & 0xFF;         p[10] = (odo_tenths_km >> 8) & 0xFF;
+    p[11] = (odo_tenths_km >> 16) & 0xFF; p[12] = (odo_tenths_km >> 24) & 0xFF;
+}
+// set characteristic value to p (13 bytes) and notify
 ```
 
-- The app ignores any bytes after the first four, so the packet can be extended later.
-- Packets shorter than 4 bytes are dropped.
-- The tacho needle stops at 12 000 rpm; the digital rpm readout shows the real value.
-- The app smooths the needle itself. Send raw (or lightly filtered) values, do not
+More test packets, a struct-based encoder with range checks, and where each value
+usually comes from on the bike are in [ESP32_FIRMWARE_GUIDE.md](ESP32_FIRMWARE_GUIDE.md)
+(sections 3 and 6).
+
+- **Send what you have.** A value you cannot measure yet is sent as its "unknown" value
+  and the dash shows dashes for it. The packet may also simply be cut short: the old
+  4-byte packet (rpm + speed only) still works, and everything after the last byte sent
+  counts as unknown. Byte 8 has no unknown value, so either send real flags or stop the
+  packet before it.
+- Bytes after the 13th are ignored, so the packet can grow again later. Packets shorter
+  than 4 bytes are dropped.
+- The rev band stops at 12 000 rpm; the small rpm readout shows the real value. From
+  10 000 rpm the band and the gear number turn red.
+- The coolant symbol and readout turn red from 115 °C, the readout is blue below 50 °C.
+  The fuel readout turns amber at 15 % and below.
+- The MENU (settings) button is only shown while the speed is below 0.5 km/h.
+- The app smooths the rev band itself. Send raw (or lightly filtered) values, do not
   add heavy averaging on the ESP32.
 
 ## Advertising
@@ -69,7 +114,7 @@ reconnect after the first drop.
 
 If any step fails, or takes longer than 12 s in total, the app disconnects and
 starts scanning again. If the link is up but no packet arrives for 2 s, the app
-shows `CONNECTED - NO DATA` and dashes, so **keep notifying even when the values
+shows `NO DATA` and dashes, so **keep notifying even when the values
 do not change** (bike standing still, engine off).
 
 ## Pointers per framework
@@ -81,7 +126,7 @@ do not change** (bike standing still, engine off).
 - With the built-in library add the descriptor yourself: `addDescriptor(new BLE2902())`.
   NimBLE creates the `0x2902` descriptor automatically for NOTIFY characteristics.
 - Add the service UUID to the advertising data (`addServiceUUID(...)`) and start advertising.
-- In the loop / a timer every 50–100 ms: `setValue(pkt, 4); notify();`.
+- In the loop / a timer every 50–100 ms: `setValue(pkt, 13); notify();`.
 - In `onDisconnect` of the server callbacks: start advertising again.
 - UUIDs are passed as the strings shown in the table.
 
@@ -94,7 +139,7 @@ do not change** (bike standing still, engine off).
 - `ble_svc_gap_device_name_set("Dash390")`; put `uuids128` and the complete name in the
   advertising fields.
 - Send with `ble_gatts_notify_custom(conn_handle, chr_val_handle, om)` where `om` is an mbuf
-  holding the 4 bytes; only while a central is subscribed (`BLE_GAP_EVENT_SUBSCRIBE`).
+  holding the 13 bytes; only while a central is subscribed (`BLE_GAP_EVENT_SUBSCRIBE`).
 - On `BLE_GAP_EVENT_DISCONNECT` start advertising again.
 
 **Any ESP32 with BLE works** (ESP32, S3, C3, C6, H2). Bluetooth Classic / SPP is not used.
@@ -111,6 +156,6 @@ do not change** (bike standing still, engine off).
 ## Quick test without the bike
 
 - In the app, **long-press** the screen: demo mode runs a simulated ride (long-press again to exit).
-- To test the real link, notify a fixed packet such as `98 21 CD 03` at 10 Hz: the dash must
-  show 8600 rpm and 97 km/h. The free "nRF Connect" phone app is handy for checking that the
+- To test the real link, notify a fixed packet such as `98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00` at 10 Hz: the dash must
+  show 8600 rpm, 97 km/h, gear 4, 62 %, 87 °C, 32° left and 012345 km. The free "nRF Connect" phone app is handy for checking that the
   ESP32 advertises the name/UUID and that the characteristic notifies, before trying the dash.
