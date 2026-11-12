@@ -4,6 +4,8 @@ Android motorcycle dash. Receives engine rpm and rear wheel speed from an ESP32
 over Bluetooth Low Energy and shows an analogue tachometer (0–12 ×1000 rpm, redline
 10–12, orange needle) next to a large digital speed readout in km/h.
 
+![Dash preview](docs/preview.png)
+
 ## Install
 
 1. Copy [release/Dash390.apk](release/Dash390.apk) to the phone (or download it on the phone).
