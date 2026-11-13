@@ -317,21 +317,12 @@ public final class DashView extends View {
         ix -= icon * 1.25f + gap;
         drawEngineIcon(canvas, ix, rowTop, icon, live && data.flag(Telemetry.FLAG_CHECK_ENGINE) ? COLOR_AMBER : COLOR_GHOST);
 
-        // Turn signals, centred over the gear. The ESP32 sends the lamp state as it flashes.
-        final float arrowW = rowH * 1.15f;
-        final float arrowGap = u * 0.1f;
-        final float leftArrowX = cx - arrowGap - arrowW;
-        drawIndicator(canvas, leftArrowX, rowTop, arrowW, rowH, true,
-                live && data.flag(Telemetry.FLAG_LEFT_INDICATOR) ? COLOR_GREEN : COLOR_GHOST);
-        drawIndicator(canvas, cx + arrowGap, rowTop, arrowW, rowH, false,
-                live && data.flag(Telemetry.FLAG_RIGHT_INDICATOR) ? COLOR_GREEN : COLOR_GHOST);
-
-        // Link status between the clock and the left arrow.
+        // Link status between the clock and the tell-tales.
         if (!status.isEmpty()) {
             String label = status.toUpperCase(Locale.ROOT);
             float sCap = u * 0.024f;
             float dot = sCap * 0.42f;
-            float room = Math.min(ix, leftArrowX) - gap - x - 3f * dot;
+            float room = ix - gap - x - 3f * dot;
             float textW = font.measure(label, sCap, false);
             if (textW > room && room > 0f) sCap *= room / textW;
             float sBase = rowTop + rowH / 2f + sCap / 2f;
@@ -703,6 +694,7 @@ public final class DashView extends View {
         font.draw(canvas, fuelKnown ? data.fuelPercent + "%" : "--%", x, baseline, cap, fuelColor, -1, true);
         x += textRoom + u * 0.03f;
         drawBar(canvas, x, x + barLen, mid, fuelKnown ? data.fuelPercent / 100f : 0f, fuelColor);
+        final float fuelBarRight = x + barLen;
 
         // Coolant: bar, temperature, icon.
         boolean tempKnown = live && data.coolantC != Telemetry.UNKNOWN;
@@ -727,12 +719,25 @@ public final class DashView extends View {
         float labelW = font.measure("ODO", labelCap, false);
         float unitW = font.measure("km", labelCap, false);
         float gap = u * 0.018f;
-        float ox = cx - (labelW + gap + odoW + gap + unitW) / 2f;
+        float odoBlockW = labelW + gap + odoW + gap + unitW;
+        float ox = cx - odoBlockW / 2f;
         font.draw(canvas, "ODO", ox, baseline, labelCap, COLOR_GREY, -1, false);
         ox += labelW + gap;
         font.draw(canvas, odo, ox, baseline, cap, odoKnown ? COLOR_WHITE : COLOR_GHOST, -1, true);
         ox += odoW + gap;
         font.draw(canvas, "km", ox, baseline, labelCap, COLOR_GREY, -1, false);
+
+        // Turn signals either side of the odometer, each centred in the gap to its gauge bar.
+        // The ESP32 sends the lamp state as it flashes, so the arrows blink with the bike.
+        final float arrowH = u * 0.075f;
+        final float arrowW = arrowH * 1.15f;
+        final float arrowTop = mid - arrowH / 2f;
+        float leftCenter = (fuelBarRight + cx - odoBlockW / 2f) / 2f;
+        float rightCenter = (right - barLen + cx + odoBlockW / 2f) / 2f;
+        drawIndicator(canvas, leftCenter - arrowW / 2f, arrowTop, arrowW, arrowH, true,
+                live && data.flag(Telemetry.FLAG_LEFT_INDICATOR) ? COLOR_GREEN : COLOR_GHOST);
+        drawIndicator(canvas, rightCenter - arrowW / 2f, arrowTop, arrowW, arrowH, false,
+                live && data.flag(Telemetry.FLAG_RIGHT_INDICATOR) ? COLOR_GREEN : COLOR_GHOST);
     }
 
     /** Thin level bar with end marks, as under the KTM fuel and temperature readouts. */
