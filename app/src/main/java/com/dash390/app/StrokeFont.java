@@ -8,66 +8,67 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * The dash typeface, modelled on the lettering of current KTM TFT displays
- * (a tweaked Blender): letters built from straight strokes with cut-off corners
- * instead of curves, and wide, heavy, square digits with clipped corners and a crossed zero.
+ * The dash typeface, modelled on the lettering of current KTM TFT displays.
  *
- * Every glyph is a set of centre lines on a grid 6 units tall (0 = cap line,
- * 6 = base line) that is drawn with a thick stroke, so no font file is needed
- * and the weight can be chosen per text.
+ * Letters and symbols are sets of centre lines on a grid 6 units tall (0 = cap line,
+ * 6 = base line) that are drawn with a thick stroke, so the weight can be chosen per text.
+ * The numerals are not drawn that way: they are the outlines in {@link DigitShapes},
+ * traced from the KTM numeral reference, filled as they are and only scaled to the
+ * text height. They therefore look the same in every weight.
  */
 final class StrokeFont {
 
     /** Stroke thickness as a fraction of the cap height. */
     static final float REGULAR = 0.125f;
     static final float BOLD = 0.17f;
-    /** For the big numerals (speed, gear, lean angle). */
-    static final float HEAVY = 0.2f;
+    /** For the big readouts (speed, gear, lean angle). */
+    static final float HEAVY = 0.175f;
     private static final float[] WEIGHTS = {REGULAR, BOLD, HEAVY};
 
     /** Space between two glyphs, in grid units. */
     private static final float GAP = 0.85f;
     private static final float GLYPH_HEIGHT = 6f;
-    /** All digits share one width so numbers do not jump around. */
-    private static final float DIGIT_WIDTH = 4.8f;
+
+    /** Every digit sits centred in a cell as wide as the widest one, so numbers do not jump around. */
+    private static final float DIGIT_CELL = maxDigitWidth();
+    /** Space between two digits, as in the reference (both in digit heights). */
+    private static final float DIGIT_GAP = DigitShapes.PITCH - DIGIT_CELL;
+
+    private static final Path[] DIGITS = new Path[10];
 
     private static final class Glyph {
         final Path path = new Path();
-        /** Fine detail (the slash of the zero), drawn with a thinner stroke. */
-        final Path detail = new Path();
         float width;
     }
 
     private static final Map<Character, Glyph> GLYPHS = new HashMap<>();
 
-    /**
-     * width, then polylines "x,y x,y ..." separated by ';' ('z' closes a polyline,
-     * a leading '~' puts the polyline into the fine detail layer).
-     */
+    private static float maxDigitWidth() {
+        float max = 0f;
+        for (float w : DigitShapes.WIDTH) max = Math.max(max, w);
+        return max;
+    }
+
+    /** width, then polylines "x,y x,y ..." separated by ';' ('z' closes a polyline). */
     private static void def(char c, float width, String lines) {
         Glyph g = new Glyph();
         g.width = width;
         if (!lines.isEmpty()) {
             for (String line : lines.split(";")) {
                 boolean first = true;
-                Path path = g.path;
-                if (line.startsWith("~")) {
-                    path = g.detail;
-                    line = line.substring(1);
-                }
                 for (String p : line.trim().split(" ")) {
                     if (p.equals("z")) {
-                        path.close();
+                        g.path.close();
                         continue;
                     }
                     String[] xy = p.split(",");
                     float x = Float.parseFloat(xy[0]);
                     float y = Float.parseFloat(xy[1]);
                     if (first) {
-                        path.moveTo(x, y);
+                        g.path.moveTo(x, y);
                         first = false;
                     } else {
-                        path.lineTo(x, y);
+                        g.path.lineTo(x, y);
                     }
                 }
             }
@@ -76,18 +77,16 @@ final class StrokeFont {
     }
 
     static {
-        // Digits (KTM-Speed numerals): wide and square, outer corners clipped by a small
-        // 45 degree cut, zero crossed, the one with a flag and a foot.
-        def('0', DIGIT_WIDTH, "0.4,0 4.4,0 4.8,0.4 4.8,5.6 4.4,6 0.4,6 0,5.6 0,0.4 z;~1.2,4.9 3.6,1.1");
-        def('1', DIGIT_WIDTH, "0.9,1.5 2.5,0 2.5,6;0.6,6 4.4,6");
-        def('2', DIGIT_WIDTH, "0,0 4.4,0 4.8,0.4 4.8,2.6 4.4,3 0.4,3 0,3.4 0,6 4.8,6");
-        def('3', DIGIT_WIDTH, "0,0 4.4,0 4.8,0.4 4.8,2.55 4.35,3 4.8,3.45 4.8,5.6 4.4,6 0,6;1.5,3 4.35,3");
-        def('4', DIGIT_WIDTH, "4.8,4.3 0,4.3 3.3,0 3.3,6");
-        def('5', DIGIT_WIDTH, "4.8,0 0,0 0,2.7 4.4,2.7 4.8,3.1 4.8,5.6 4.4,6 0,6");
-        def('6', DIGIT_WIDTH, "4.8,0 0.4,0 0,0.4 0,5.6 0.4,6 4.4,6 4.8,5.6 4.8,3.1 4.4,2.7 0,2.7");
-        def('7', DIGIT_WIDTH, "0,0 4.8,0 4.8,0.7 2.3,6");
-        def('8', DIGIT_WIDTH, "0.4,0 4.4,0 4.8,0.4 4.8,2.55 4.35,3 4.8,3.45 4.8,5.6 4.4,6 0.4,6 0,5.6 0,3.45 0.45,3 0,2.55 0,0.4 z;0.45,3 4.35,3");
-        def('9', DIGIT_WIDTH, "0,6 4.4,6 4.8,5.6 4.8,0.4 4.4,0 0.4,0 0,0.4 0,2.9 0.4,3.3 4.8,3.3");
+        for (int d = 0; d < 10; d++) {
+            Path path = new Path();
+            path.setFillType(Path.FillType.EVEN_ODD);
+            for (float[] polygon : DigitShapes.OUTLINE[d]) {
+                path.moveTo(polygon[0], polygon[1]);
+                for (int i = 2; i < polygon.length; i += 2) path.lineTo(polygon[i], polygon[i + 1]);
+                path.close();
+            }
+            DIGITS[d] = path;
+        }
 
         // Capitals (KTM-Cockpit): square bowls with the same small corner cut, straight strokes otherwise.
         def('A', 3.8f, "0,6 1.9,0 3.8,6;1,4.2 2.8,4.2");
@@ -133,17 +132,17 @@ final class StrokeFont {
         def(' ', 1.6f, "");
     }
 
-    private final Paint[] paints = {newPaint(REGULAR, 1f), newPaint(BOLD, 1f), newPaint(HEAVY, 1f)};
-    private final Paint[] details = {newPaint(REGULAR, 0.6f), newPaint(BOLD, 0.5f), newPaint(HEAVY, 0.5f)};
+    private final Paint[] paints = {newPaint(REGULAR), newPaint(BOLD), newPaint(HEAVY)};
+    private final Paint digitPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    private static Paint newPaint(float weight, float scale) {
+    private static Paint newPaint(float weight) {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeCap(scale < 1f ? Paint.Cap.BUTT : Paint.Cap.SQUARE);
+        p.setStrokeCap(Paint.Cap.SQUARE);
         // Sharp corners; pointed joins (A, N, V, M) are cut flat by the clip in draw().
         p.setStrokeJoin(Paint.Join.MITER);
         p.setStrokeMiter(5f);
-        p.setStrokeWidth(strokeUnits(weight) * scale);
+        p.setStrokeWidth(strokeUnits(weight));
         return p;
     }
 
@@ -152,16 +151,32 @@ final class StrokeFont {
         return weight * GLYPH_HEIGHT / (1f - weight);
     }
 
+    private static boolean isDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
     private static Glyph glyph(char c) {
         Glyph g = GLYPHS.get(c);
         return g != null ? g : GLYPHS.get('-');
     }
 
+    /** Width of the box a character occupies, in grid units. The text box is 6 + stroke units tall. */
+    private static float boxUnits(char c, float stroke) {
+        if (isDigit(c)) return DIGIT_CELL * (GLYPH_HEIGHT + stroke);
+        return glyph(c).width + stroke;
+    }
+
+    /** Space between a character and the next one, in grid units. */
+    private static float gapUnits(char c, char next, float stroke) {
+        if (isDigit(c) && isDigit(next)) return DIGIT_GAP * (GLYPH_HEIGHT + stroke);
+        return GAP;
+    }
+
     private static float widthUnits(String s, float stroke) {
         float units = 0f;
         for (int i = 0; i < s.length(); i++) {
-            units += glyph(s.charAt(i)).width + stroke;
-            if (i > 0) units += GAP;
+            units += boxUnits(s.charAt(i), stroke);
+            if (i + 1 < s.length()) units += gapUnits(s.charAt(i), s.charAt(i + 1), stroke);
         }
         return units;
     }
@@ -180,18 +195,9 @@ final class StrokeFont {
         return widthUnits(s, strokeUnits(weight)) * cap * (1f - weight) / GLYPH_HEIGHT;
     }
 
-    /** Distance from one digit to the next (all digits have the same width). */
-    float digitAdvance(float cap, boolean isBold) {
-        return digitAdvance(cap, isBold ? 1 : 0);
-    }
-
-    float digitAdvanceHeavy(float cap) {
-        return digitAdvance(cap, 2);
-    }
-
-    private float digitAdvance(float cap, int style) {
-        float weight = WEIGHTS[style];
-        return (DIGIT_WIDTH + strokeUnits(weight) + GAP) * cap * (1f - weight) / GLYPH_HEIGHT;
+    /** Distance from one digit to the next (all digits have the same cell width). */
+    float digitAdvance(float cap) {
+        return DigitShapes.PITCH * cap;
     }
 
     /**
@@ -203,7 +209,7 @@ final class StrokeFont {
         draw(canvas, s, x, baseline, cap, color, align, isBold ? 1 : 0);
     }
 
-    /** Same as draw, in the heavy weight of the big numerals. */
+    /** Same as draw, in the heavy weight of the big readouts. */
     void drawHeavy(Canvas canvas, String s, float x, float baseline, float cap, int color, int align) {
         draw(canvas, s, x, baseline, cap, color, align, 2);
     }
@@ -211,26 +217,39 @@ final class StrokeFont {
     private void draw(Canvas canvas, String s, float x, float baseline, float cap, int color, int align, int style) {
         if (s.isEmpty() || cap <= 0f) return;
         Paint paint = paints[style];
-        Paint detail = details[style];
         float weight = WEIGHTS[style];
         float stroke = strokeUnits(weight);
         float unit = cap * (1f - weight) / GLYPH_HEIGHT;
-        float width = widthUnits(s, stroke) * unit;
+        float boxHeight = GLYPH_HEIGHT + stroke;
+        float widthUnits = widthUnits(s, stroke);
+        float width = widthUnits * unit;
         float left = align < 0 ? x : (align == 0 ? x - width / 2f : x - width);
 
         paint.setColor(color);
-        detail.setColor(color);
+        digitPaint.setColor(color);
         canvas.save();
         canvas.translate(left, baseline - cap);
         canvas.scale(unit, unit);
-        // Pointed joins (N, A, V, 4) would poke out of the text box; cut them flat at its edges.
-        canvas.clipRect(0f, 0f, widthUnits(s, stroke), GLYPH_HEIGHT + stroke);
-        canvas.translate(stroke / 2f, stroke / 2f);
+        // Pointed joins (N, A, V) would poke out of the text box; cut them flat at its edges.
+        canvas.clipRect(0f, 0f, widthUnits, boxHeight);
         for (int i = 0; i < s.length(); i++) {
-            Glyph g = glyph(s.charAt(i));
-            canvas.drawPath(g.path, paint);
-            if (!g.detail.isEmpty()) canvas.drawPath(g.detail, detail);
-            canvas.translate(g.width + stroke + GAP, 0f);
+            char c = s.charAt(i);
+            if (isDigit(c)) {
+                int d = c - '0';
+                canvas.save();
+                canvas.translate((DIGIT_CELL - DigitShapes.WIDTH[d]) / 2f * boxHeight, 0f);
+                canvas.scale(boxHeight, boxHeight);
+                canvas.drawPath(DIGITS[d], digitPaint);
+                canvas.restore();
+            } else {
+                canvas.save();
+                canvas.translate(stroke / 2f, stroke / 2f);
+                canvas.drawPath(glyph(c).path, paint);
+                canvas.restore();
+            }
+            if (i + 1 < s.length()) {
+                canvas.translate(boxUnits(c, stroke) + gapUnits(c, s.charAt(i + 1), stroke), 0f);
+            }
         }
         canvas.restore();
     }
