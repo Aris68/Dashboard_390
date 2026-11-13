@@ -50,10 +50,10 @@ public final class DashView extends View {
     /** Width / height of the layout; wider screens get more room, taller ones black bars. */
     private static final float MIN_ASPECT = 2.2f;
 
-    private static final long BOOT_FLASH_MS = 430;
-    private static final long BOOT_FLASH_ON_MS = 280;
-    private static final int BOOT_FLASHES = 4;
-    private static final long BOOT_TOTAL_MS = BOOT_FLASH_MS * BOOT_FLASHES + 900;
+    /** Loading screen: steady slogan with a soft fade in and out, no blinking. */
+    private static final long BOOT_FADE_IN_MS = 800;
+    private static final long BOOT_FADE_OUT_MS = 800;
+    private static final long BOOT_TOTAL_MS = 5000;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -247,9 +247,17 @@ public final class DashView extends View {
 
     /** READY TO RACE in the heavy condensed lettering of the KTM slogan. */
     private void drawBoot(Canvas canvas) {
-        long t = bootPreview ? BOOT_TOTAL_MS : SystemClock.uptimeMillis() - bootStartMs;
-        boolean flashing = t < BOOT_FLASH_MS * BOOT_FLASHES;
-        if (flashing && t % BOOT_FLASH_MS >= BOOT_FLASH_ON_MS) return;
+        float alpha = 1f;
+        if (!bootPreview) {
+            long t = SystemClock.uptimeMillis() - bootStartMs;
+            if (t < BOOT_FADE_IN_MS) {
+                alpha = t / (float) BOOT_FADE_IN_MS;
+            } else if (t > BOOT_TOTAL_MS - BOOT_FADE_OUT_MS) {
+                alpha = (BOOT_TOTAL_MS - t) / (float) BOOT_FADE_OUT_MS;
+            }
+            alpha = Math.max(0f, Math.min(1f, alpha));
+        }
+        bootText.setAlpha(Math.round(255 * alpha));
 
         final String slogan = "READY TO RACE";
         final float cap = u * 0.2f;
@@ -309,12 +317,21 @@ public final class DashView extends View {
         ix -= icon * 1.25f + gap;
         drawEngineIcon(canvas, ix, rowTop, icon, live && data.flag(Telemetry.FLAG_CHECK_ENGINE) ? COLOR_AMBER : COLOR_GHOST);
 
-        // Link status between the clock and the tell-tales.
+        // Turn signals, centred over the gear. The ESP32 sends the lamp state as it flashes.
+        final float arrowW = rowH * 1.15f;
+        final float arrowGap = u * 0.1f;
+        final float leftArrowX = cx - arrowGap - arrowW;
+        drawIndicator(canvas, leftArrowX, rowTop, arrowW, rowH, true,
+                live && data.flag(Telemetry.FLAG_LEFT_INDICATOR) ? COLOR_GREEN : COLOR_GHOST);
+        drawIndicator(canvas, cx + arrowGap, rowTop, arrowW, rowH, false,
+                live && data.flag(Telemetry.FLAG_RIGHT_INDICATOR) ? COLOR_GREEN : COLOR_GHOST);
+
+        // Link status between the clock and the left arrow.
         if (!status.isEmpty()) {
             String label = status.toUpperCase(Locale.ROOT);
             float sCap = u * 0.024f;
             float dot = sCap * 0.42f;
-            float room = ix - gap - x - 3f * dot;
+            float room = Math.min(ix, leftArrowX) - gap - x - 3f * dot;
             float textW = font.measure(label, sCap, false);
             if (textW > room && room > 0f) sCap *= room / textW;
             float sBase = rowTop + rowH / 2f + sCap / 2f;
@@ -364,6 +381,34 @@ public final class DashView extends View {
         path.moveTo(x + 4.9f * k, y + 1.2f * k);
         path.lineTo(x + 4.9f * k, y + 2.3f * k);
         canvas.drawPath(path, stroke);
+    }
+
+    /** Filled turn signal arrow in a w x h box, pointing left or right. */
+    private void drawIndicator(Canvas canvas, float x, float y, float w, float h, boolean left, int color) {
+        final float headW = w * 0.5f;
+        final float shaftH = h * 0.42f;
+        final float midY = y + h / 2f;
+        path.rewind();
+        if (left) {
+            path.moveTo(x, midY);
+            path.lineTo(x + headW, y);
+            path.lineTo(x + headW, midY - shaftH / 2f);
+            path.lineTo(x + w, midY - shaftH / 2f);
+            path.lineTo(x + w, midY + shaftH / 2f);
+            path.lineTo(x + headW, midY + shaftH / 2f);
+            path.lineTo(x + headW, y + h);
+        } else {
+            path.moveTo(x + w, midY);
+            path.lineTo(x + w - headW, y);
+            path.lineTo(x + w - headW, midY - shaftH / 2f);
+            path.lineTo(x, midY - shaftH / 2f);
+            path.lineTo(x, midY + shaftH / 2f);
+            path.lineTo(x + w - headW, midY + shaftH / 2f);
+            path.lineTo(x + w - headW, y + h);
+        }
+        path.close();
+        fill.setColor(color);
+        canvas.drawPath(path, fill);
     }
 
     /** General warning: triangle with exclamation mark. */

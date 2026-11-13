@@ -56,11 +56,15 @@ FLAG_WARNING = 0x02
 FLAG_TC_ON = 0x04
 FLAG_ABS_ON = 0x08
 FLAG_CRUISE_ON = 0x10
+FLAG_LEFT_INDICATOR = 0x20
+FLAG_RIGHT_INDICATOR = 0x40
+SPARE_UNUSED = 0xFFFF
 
 
 def encode(rpm: float, speed_kmh: float, gear=None, fuel=None, coolant=None, lean=None,
-           flags: int = FLAG_TC_ON | FLAG_ABS_ON, odo_km=None) -> bytes:
-    """13 bytes little-endian, see docs/ESP32_BLE_PROTOCOL.md. None = "unknown" marker."""
+           flags: int = FLAG_TC_ON | FLAG_ABS_ON, odo_km=None, extra_flags: int = 0,
+           spare=(None, None, None)) -> bytes:
+    """20 bytes little-endian, see docs/ESP32_BLE_PROTOCOL.md. None = "unknown" marker."""
     rpm_i = max(0, min(65535, round(rpm)))
     speed_i = max(0, min(65535, round(speed_kmh * 10)))
     gear_b = 0xFF if gear is None else max(0, min(6, gear))
@@ -68,7 +72,9 @@ def encode(rpm: float, speed_kmh: float, gear=None, fuel=None, coolant=None, lea
     coolant_b = 0xFF if coolant is None else max(0, min(254, round(coolant) + 40))
     lean_b = -128 if lean is None else max(-127, min(127, round(lean)))
     odo_i = 0xFFFFFFFF if odo_km is None else max(0, min(0xFFFFFFFE, round(odo_km * 10)))
-    return struct.pack("<HHBBBbBI", rpm_i, speed_i, gear_b, fuel_b, coolant_b, lean_b, flags & 0xFF, odo_i)
+    spare_i = [SPARE_UNUSED if v is None else max(0, min(0xFFFE, round(v))) for v in spare]
+    return struct.pack("<HHBBBbBIBHHH", rpm_i, speed_i, gear_b, fuel_b, coolant_b, lean_b, flags & 0xFF,
+                       odo_i, extra_flags & 0xFF, *spare_i)
 
 
 class Extras:
@@ -98,6 +104,12 @@ class Extras:
         if int(self.t / 25) % 3 == 2:
             flags |= FLAG_WARNING
         lean = math.sin(self.t * 0.9) * min(48.0, kmh * 0.6)
+        # Turn signal lamps flash at 1.5 Hz into each bend.
+        if (self.t * 1.5) % 1.0 < 0.5:
+            if lean <= -15:
+                flags |= FLAG_LEFT_INDICATOR
+            elif lean >= 15:
+                flags |= FLAG_RIGHT_INDICATOR
         return dict(gear=gear, fuel=self.fuel, coolant=self.coolant, lean=lean, flags=flags, odo_km=self.odo_km)
 
 

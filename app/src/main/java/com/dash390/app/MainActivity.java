@@ -27,6 +27,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
 
     private static final int REQ_PERMISSIONS = 1;
     private static final int REQ_ENABLE_BT = 2;
+    private static final int REQ_SETTINGS = 3;
     /** Connected but nothing received for this long -> show dashes. */
     private static final long DATA_TIMEOUT_MS = 2000;
 
@@ -59,15 +60,16 @@ public final class MainActivity extends Activity implements BleClient.Listener {
         setContentView(dash);
         dash.setOnClickListener(v -> {
             if (dash.skipBoot()) return;
-            if (dash.isMenuTouch()) {
-                startActivity(new Intent(this, SettingsActivity.class));
+            if (demo) {
+                // Any tap ends the demo, MENU included.
+                setDemo(false);
+            } else if (dash.isMenuTouch()) {
+                Intent settings = new Intent(this, SettingsActivity.class)
+                        .putExtra(SettingsActivity.EXTRA_DEMO, demo);
+                startActivityForResult(settings, REQ_SETTINGS);
             } else {
                 onTap();
             }
-        });
-        dash.setOnLongClickListener(v -> {
-            setDemo(!demo);
-            return true;
         });
 
         BluetoothManager manager = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
@@ -246,7 +248,13 @@ public final class MainActivity extends Activity implements BleClient.Listener {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_ENABLE_BT) tryStart();
+        if (requestCode == REQ_ENABLE_BT) {
+            tryStart();
+        } else if (requestCode == REQ_SETTINGS && resultCode == RESULT_OK && data != null
+                && data.hasExtra(SettingsActivity.EXTRA_DEMO)) {
+            boolean on = data.getBooleanExtra(SettingsActivity.EXTRA_DEMO, false);
+            if (on != demo) setDemo(on);
+        }
     }
 
     private void openSettings(Intent intent) {
@@ -327,7 +335,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
 
     // ----------------------------------------------------------------- demo
 
-    /** Long-press toggles a simulated ride so the dash can be tried without the bike. */
+    /** The demo button in the menu starts a simulated ride so the dash can be tried without the bike; a tap stops it. */
     private void setDemo(boolean on) {
         demo = on;
         handler.removeCallbacks(demoTick);
@@ -335,7 +343,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             if (ble != null) ble.stop();
             demoRide.reset();
             dash.setLive(true);
-            dash.setStatus("Demo - hold to exit", DashView.DOT_BUSY);
+            dash.setStatus("Demo - tap to stop", DashView.DOT_BUSY);
             handler.post(demoTick);
         } else {
             dash.setLive(false);
@@ -432,6 +440,17 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             if (gear == KMH_PER_1000_RPM.length - 1 && !braking && stopped == 0) flags |= Telemetry.FLAG_CRUISE_ON;
             if ((int) (seconds / 15f) % 4 == 3) flags |= Telemetry.FLAG_CHECK_ENGINE;
             if ((int) (seconds / 25f) % 3 == 2) flags |= Telemetry.FLAG_WARNING;
+            // Turn signals flash at 1.5 Hz: into each bend, and hazards while waiting at a stop.
+            boolean lampOn = (seconds * 1.5f) % 1f < 0.5f;
+            if (lampOn) {
+                if (stopped > 0) {
+                    flags |= Telemetry.FLAG_LEFT_INDICATOR | Telemetry.FLAG_RIGHT_INDICATOR;
+                } else if (t.leanDeg <= -15) {
+                    flags |= Telemetry.FLAG_LEFT_INDICATOR;
+                } else if (t.leanDeg >= 15) {
+                    flags |= Telemetry.FLAG_RIGHT_INDICATOR;
+                }
+            }
             t.flags = flags;
             return t;
         }
