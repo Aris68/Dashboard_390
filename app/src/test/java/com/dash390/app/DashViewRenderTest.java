@@ -123,6 +123,18 @@ public class DashViewRenderTest {
         save(draw(layout(settings, 2400, 1080)), "phone_settings.png");
     }
 
+    /** All numerals in the heavy and the bold weight, for comparing against the KTM typeface. */
+    @Test
+    public void rendersDigits() throws Exception {
+        Bitmap b = Bitmap.createBitmap(1400, 400, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(b);
+        canvas.drawColor(DashView.COLOR_BG);
+        StrokeFont font = new StrokeFont();
+        font.drawHeavy(canvas, "0123456789", 700, 190, 130, DashView.COLOR_WHITE, 0);
+        font.draw(canvas, "0123456789 km/h 87°C 62%", 700, 320, 60, DashView.COLOR_WHITE, 0, true);
+        save(b, "digits.png");
+    }
+
     private static Telemetry sample(int rpm, int kmh, int gear, int fuel, int coolant, int lean, int odoKm, int flags) {
         Telemetry t = new Telemetry();
         t.rpm = rpm;

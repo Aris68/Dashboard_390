@@ -462,7 +462,7 @@ public final class DashView extends View {
         canvas.drawRect(rect, stroke);
 
         // Ticks and numbers every 1000 rpm.
-        final float cap = bandH * 0.22f;
+        final float cap = bandH * 0.2f;
         final float baseline = bandTop + bandH / 2f + cap / 2f;
         final float tick = bandH * 0.16f;
         for (int k = 1; k <= MAX_RPM / 1000; k++) {
@@ -502,8 +502,8 @@ public final class DashView extends View {
     // -------------------------------------------------------------------- gear
 
     private void drawGear(Canvas canvas) {
-        float cap = u * 0.46f;
-        float baseline = bandTop + cap;
+        float cap = u * 0.40f;
+        float baseline = bandTop + u * 0.46f;
         String text = "-";
         int color = COLOR_GHOST;
         if (live && data.gear != Telemetry.UNKNOWN) {
@@ -528,7 +528,7 @@ public final class DashView extends View {
     /** Lean angle, traction control and ABS. */
     private void drawLeftBlock(Canvas canvas) {
         final float baseline = top + u * 0.62f;
-        final float cap = u * 0.135f;
+        final float cap = u * 0.12f;
         final float labelCap = u * 0.022f;
         boolean known = live && data.leanDeg != Telemetry.UNKNOWN;
         int lean = known ? Math.max(-99, Math.min(99, data.leanDeg)) : 0;
@@ -536,7 +536,7 @@ public final class DashView extends View {
         font.draw(canvas, "LEAN ANGLE", m, baseline - cap - u * 0.03f, labelCap, COLOR_GREY, -1, false);
 
         // Two fixed digit places so the number does not jump around.
-        float adv = font.digitAdvanceHeavy(cap);
+        float adv = font.digitAdvance(cap);
         String digits = String.format(Locale.ROOT, "%02d", Math.abs(lean));
         for (int i = 0; i < 2; i++) {
             boolean ghost = !known || (i == 0 && digits.charAt(0) == '0');
@@ -623,8 +623,8 @@ public final class DashView extends View {
                 onOff(flags, cruise), !flags ? COLOR_GHOST : (cruise ? COLOR_GREEN : COLOR_GREY));
 
         // Three fixed digit places; leading zeros stay visible as ghost digits.
-        final float cap = u * 0.2f;
-        final float adv = font.digitAdvanceHeavy(cap);
+        final float cap = u * 0.19f;
+        final float adv = font.digitAdvance(cap);
         int kmh = live ? Math.min(999, Math.round(data.speedKmh())) : 0;
         String digits = String.format(Locale.ROOT, "%03d", kmh);
         float x = w - m - 3f * adv + (adv - font.measureHeavy("0", cap));
