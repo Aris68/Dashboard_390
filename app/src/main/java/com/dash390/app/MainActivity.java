@@ -18,7 +18,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -28,6 +27,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
 
     private static final int REQ_PERMISSIONS = 1;
     private static final int REQ_ENABLE_BT = 2;
+    private static final int REQ_SETTINGS = 3;
     /** Connected but nothing received for this long -> show dashes. */
     private static final long DATA_TIMEOUT_MS = 2000;
 
@@ -48,17 +48,8 @@ public final class MainActivity extends Activity implements BleClient.Listener {
     private BleClient.State linkState = BleClient.State.IDLE;
     private long lastDataMs;
 
-    /** How long the screen must be held to start demo mode, so it can't be started by accident. */
-    private static final long DEMO_HOLD_MS = 100_000;
-    /** After this much holding the status line starts counting down to demo mode. */
-    private static final long DEMO_HOLD_COUNTDOWN_MS = 5_000;
-
     private boolean demo;
     private final DemoRide demoRide = new DemoRide();
-    private long holdStartMs;
-    private boolean holdCountdownShown;
-    private String statusText = "";
-    private int statusDot = DashView.DOT_BUSY;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -69,32 +60,16 @@ public final class MainActivity extends Activity implements BleClient.Listener {
         setContentView(dash);
         dash.setOnClickListener(v -> {
             if (dash.skipBoot()) return;
-            if (dash.isMenuTouch()) {
-                startActivity(new Intent(this, SettingsActivity.class));
+            if (demo) {
+                // Any tap ends the demo, MENU included.
+                setDemo(false);
+            } else if (dash.isMenuTouch()) {
+                Intent settings = new Intent(this, SettingsActivity.class)
+                        .putExtra(SettingsActivity.EXTRA_DEMO, demo);
+                startActivityForResult(settings, REQ_SETTINGS);
             } else {
                 onTap();
             }
-        });
-        // Entering demo needs a very long hold (see DEMO_HOLD_MS); a normal long press only exits it.
-        // Consuming the long press also stops the release from counting as a tap.
-        dash.setOnLongClickListener(v -> {
-            if (demo) setDemo(false);
-            return true;
-        });
-        dash.setOnTouchListener((v, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    startDemoHold();
-                    break;
-                case MotionEvent.ACTION_POINTER_DOWN:
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    cancelDemoHold();
-                    break;
-                default:
-                    break;
-            }
-            return false; // let the view handle clicks and long clicks as usual
         });
 
         BluetoothManager manager = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
@@ -128,7 +103,6 @@ public final class MainActivity extends Activity implements BleClient.Listener {
     @Override
     protected void onStop() {
         super.onStop();
-        cancelDemoHold();
         started = false;
         if (receiverRegistered) {
             unregisterReceiver(bluetoothStateReceiver);
@@ -205,7 +179,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
         blocker = b;
         if (ble != null) ble.stop();
         dash.setLive(false);
-        status(message, DashView.DOT_ERROR);
+        dash.setStatus(message, DashView.DOT_ERROR);
     }
 
     private void onTap() {
@@ -274,7 +248,13 @@ public final class MainActivity extends Activity implements BleClient.Listener {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_ENABLE_BT) tryStart();
+        if (requestCode == REQ_ENABLE_BT) {
+            tryStart();
+        } else if (requestCode == REQ_SETTINGS && resultCode == RESULT_OK && data != null
+                && data.hasExtra(SettingsActivity.EXTRA_DEMO)) {
+            boolean on = data.getBooleanExtra(SettingsActivity.EXTRA_DEMO, false);
+            if (on != demo) setDemo(on);
+        }
     }
 
     private void openSettings(Intent intent) {
@@ -317,7 +297,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
         if (demo || blocker != Blocker.NONE) return;
         dash.setLive(true);
         dash.setTelemetry(telemetry);
-        status("Connected", DashView.DOT_OK);
+        dash.setStatus("Connected", DashView.DOT_OK);
     }
 
     private void showLinkState() {
@@ -325,17 +305,17 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             case CONNECTED:
                 // Numbers appear with the first packet.
                 lastDataMs = SystemClock.uptimeMillis();
-                status("Connected", DashView.DOT_OK);
+                dash.setStatus("Connected", DashView.DOT_OK);
                 break;
             case CONNECTING:
                 dash.setLive(false);
-                status("Connecting", DashView.DOT_BUSY);
+                dash.setStatus("Connecting", DashView.DOT_BUSY);
                 break;
             case SCANNING:
             case IDLE:
             default:
                 dash.setLive(false);
-                status("Searching " + BleClient.DEVICE_NAME, DashView.DOT_BUSY);
+                dash.setStatus("Searching " + BleClient.DEVICE_NAME, DashView.DOT_BUSY);
                 break;
         }
     }
@@ -347,7 +327,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             if (!demo && blocker == Blocker.NONE && linkState == BleClient.State.CONNECTED
                     && SystemClock.uptimeMillis() - lastDataMs > DATA_TIMEOUT_MS) {
                 dash.setLive(false);
-                status("No data", DashView.DOT_BUSY);
+                dash.setStatus("No data", DashView.DOT_BUSY);
             }
             handler.postDelayed(this, 500);
         }
@@ -355,51 +335,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
 
     // ----------------------------------------------------------------- demo
 
-    /** Shows a status message, unless the demo-hold countdown is currently using the status line. */
-    private void status(String message, int dotColor) {
-        statusText = message;
-        statusDot = dotColor;
-        if (!holdCountdownShown) dash.setStatus(message, dotColor);
-    }
-
-    private void startDemoHold() {
-        cancelDemoHold();
-        if (demo) return;
-        holdStartMs = SystemClock.uptimeMillis();
-        handler.postDelayed(demoHoldTick, 1000);
-    }
-
-    private void cancelDemoHold() {
-        handler.removeCallbacks(demoHoldTick);
-        holdStartMs = 0;
-        if (holdCountdownShown) {
-            holdCountdownShown = false;
-            dash.setStatus(statusText, statusDot);
-        }
-    }
-
-    /** Counts the hold; after DEMO_HOLD_COUNTDOWN_MS it shows the seconds left, at DEMO_HOLD_MS demo starts. */
-    private final Runnable demoHoldTick = new Runnable() {
-        @Override
-        public void run() {
-            if (holdStartMs == 0 || demo) return;
-            long held = SystemClock.uptimeMillis() - holdStartMs;
-            if (held >= DEMO_HOLD_MS) {
-                holdStartMs = 0;
-                holdCountdownShown = false;
-                setDemo(true);
-                return;
-            }
-            if (held >= DEMO_HOLD_COUNTDOWN_MS) {
-                holdCountdownShown = true;
-                long left = (DEMO_HOLD_MS - held + 999) / 1000;
-                dash.setStatus("Demo in " + left + "s - keep holding", DashView.DOT_BUSY);
-            }
-            handler.postDelayed(this, 250);
-        }
-    };
-
-    /** A very long hold starts a simulated ride so the dash can be tried without the bike. */
+    /** The demo button in the menu starts a simulated ride so the dash can be tried without the bike; a tap stops it. */
     private void setDemo(boolean on) {
         demo = on;
         handler.removeCallbacks(demoTick);
@@ -407,7 +343,7 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             if (ble != null) ble.stop();
             demoRide.reset();
             dash.setLive(true);
-            status("Demo - hold to exit", DashView.DOT_BUSY);
+            dash.setStatus("Demo - tap to stop", DashView.DOT_BUSY);
             handler.post(demoTick);
         } else {
             dash.setLive(false);

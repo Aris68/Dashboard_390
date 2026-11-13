@@ -114,13 +114,15 @@ public class DashViewRenderTest {
         Telemetry t = sample(4200, 8, 1, 45, 71, 5, 321, Telemetry.FLAG_TC_ON | Telemetry.FLAG_ABS_ON);
         save(draw(view(1280, 800, t, "Connected", DashView.DOT_OK)), "tablet_16x10.png");
         Telemetry fast = sample(12500, 199, 6, 30, 95, -55, 4242, Telemetry.FLAG_ABS_ON);
-        save(draw(view(1600, 720, fast, "Demo - hold to exit", DashView.DOT_BUSY)), "phone_20x9.png");
+        save(draw(view(1600, 720, fast, "Demo - tap to stop", DashView.DOT_BUSY)), "phone_20x9.png");
     }
 
     @Test
     public void rendersSettings() throws Exception {
-        View settings = new SettingsActivity.SettingsView(RuntimeEnvironment.getApplication());
+        View settings = new SettingsActivity.SettingsView(RuntimeEnvironment.getApplication(), false);
         save(draw(layout(settings, 2400, 1080)), "phone_settings.png");
+        View settingsDemo = new SettingsActivity.SettingsView(RuntimeEnvironment.getApplication(), true);
+        save(draw(layout(settingsDemo, 2400, 1080)), "phone_settings_demo.png");
     }
 
     /** All numerals in the heavy and the bold weight, for comparing against the KTM typeface. */
