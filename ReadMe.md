@@ -29,7 +29,7 @@ Requires Android 8.0 or newer with Bluetooth LE.
   No pairing in the Android Bluetooth settings is needed.
 - The status next to the clock shows what is going on. A red status can be tapped to fix it
   (grant permission, switch Bluetooth on, switch location on).
-- **Long-press** the screen for demo mode (simulated ride), long-press again to leave it.
+- **MENU → START DEMO** runs demo mode (simulated ride); tap the screen to leave it.
 - The screen stays on and the app runs full-screen in landscape (both rotations).
 
 ## ESP32 side
@@ -38,8 +38,9 @@ The BLE service and packet layout are specified in
 [docs/ESP32_BLE_PROTOCOL.md](docs/ESP32_BLE_PROTOCOL.md). A detailed guide for writing the
 firmware (structure, measuring, code fragments, testing, troubleshooting) is in
 [docs/ESP32_FIRMWARE_GUIDE.md](docs/ESP32_FIRMWARE_GUIDE.md).
-In short: advertise as `Dash390`, notify 13 bytes (`uint16` rpm, `uint16` speed in 0.1 km/h,
-then gear, fuel %, coolant, lean angle, status flags and `uint32` odometer, little-endian;
+In short: advertise as `Dash390`, notify 20 bytes (`uint16` rpm, `uint16` speed in 0.1 km/h,
+then gear, fuel %, coolant, lean angle, status flags incl. turn signals, `uint32` odometer
+and 7 placeholder bytes for future data, little-endian;
 the first 4 bytes alone are enough for rpm and speed) on characteristic `4d6f746f-4461-7368-3339-300000000002` at 10–20 Hz.
 
 ## Test without the ESP32

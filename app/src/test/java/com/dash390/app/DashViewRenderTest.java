@@ -45,12 +45,18 @@ public class DashViewRenderTest {
 
     @Test
     public void decodesFullPacket() {
-        // gear 4, fuel 62 %, coolant 87 C (127), lean -32 deg (0xE0), flags TC+ABS+engine (0x0D),
-        // odometer 12345.6 km = 123456 = 0x0001E240
-        byte[] packet = {(byte) 0x98, 0x21, (byte) 0xCD, 0x03, 4, 62, 127, (byte) 0xE0, 0x0D,
-                0x40, (byte) 0xE2, 0x01, 0x00};
+        // gear 4, fuel 62 %, coolant 87 C (127), lean -32 deg (0xE0), flags TC+ABS+engine+left (0x2D),
+        // odometer 12345.6 km = 123456 = 0x0001E240, extra flags 0, spare slots 1234 / unused / 0
+        byte[] packet = {(byte) 0x98, 0x21, (byte) 0xCD, 0x03, 4, 62, 127, (byte) 0xE0, 0x2D,
+                0x40, (byte) 0xE2, 0x01, 0x00, 0x00, (byte) 0xD2, 0x04, (byte) 0xFF, (byte) 0xFF, 0x00, 0x00};
         assertEquals(Telemetry.PACKET_LENGTH, packet.length);
         Telemetry t = Telemetry.decode(packet);
+        assertTrue(t.flag(Telemetry.FLAG_LEFT_INDICATOR));
+        assertFalse(t.flag(Telemetry.FLAG_RIGHT_INDICATOR));
+        assertEquals(0, t.extraFlags);
+        assertEquals(1234, t.spare[0]);
+        assertEquals(Telemetry.UNKNOWN, t.spare[1]);
+        assertEquals(0, t.spare[2]);
         assertEquals(4, t.gear);
         assertEquals(62, t.fuelPercent);
         assertEquals(87, t.coolantC);
@@ -72,12 +78,22 @@ public class DashViewRenderTest {
         assertEquals(Telemetry.UNKNOWN, n.leanDeg);
         assertEquals(Telemetry.UNKNOWN, n.odoTenthsKm);
         assertEquals(0, n.flags);
+
+        // 13 byte packet of older firmware: no indicators, placeholders unknown.
+        byte[] old = {(byte) 0x98, 0x21, (byte) 0xCD, 0x03, 4, 62, 127, (byte) 0xE0, 0x0D,
+                0x40, (byte) 0xE2, 0x01, 0x00};
+        Telemetry o = Telemetry.decode(old);
+        assertEquals(123456L, o.odoTenthsKm);
+        assertFalse(o.flag(Telemetry.FLAG_LEFT_INDICATOR));
+        assertEquals(Telemetry.UNKNOWN, o.extraFlags);
+        for (int slot : o.spare) assertEquals(Telemetry.UNKNOWN, slot);
     }
 
     @Test
     public void rendersPhoneLandscape() throws Exception {
         Telemetry cruising = sample(8600, 97, 4, 62, 87, -32, 12345,
-                Telemetry.FLAG_TC_ON | Telemetry.FLAG_ABS_ON | Telemetry.FLAG_CRUISE_ON);
+                Telemetry.FLAG_TC_ON | Telemetry.FLAG_ABS_ON | Telemetry.FLAG_CRUISE_ON
+                        | Telemetry.FLAG_LEFT_INDICATOR);
         DashView view = view(2400, 1080, cruising, "Connected", DashView.DOT_OK);
         Bitmap b = draw(view);
         save(b, "phone_8600rpm.png");
@@ -111,7 +127,8 @@ public class DashViewRenderTest {
 
     @Test
     public void rendersOtherShapes() throws Exception {
-        Telemetry t = sample(4200, 8, 1, 45, 71, 5, 321, Telemetry.FLAG_TC_ON | Telemetry.FLAG_ABS_ON);
+        Telemetry t = sample(4200, 8, 1, 45, 71, 5, 321, Telemetry.FLAG_TC_ON | Telemetry.FLAG_ABS_ON
+                | Telemetry.FLAG_LEFT_INDICATOR | Telemetry.FLAG_RIGHT_INDICATOR);
         save(draw(view(1280, 800, t, "Connected", DashView.DOT_OK)), "tablet_16x10.png");
         Telemetry fast = sample(12500, 199, 6, 30, 95, -55, 4242, Telemetry.FLAG_ABS_ON);
         save(draw(view(1600, 720, fast, "Demo - tap to stop", DashView.DOT_BUSY)), "phone_20x9.png");

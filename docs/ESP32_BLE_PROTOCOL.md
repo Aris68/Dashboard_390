@@ -15,13 +15,14 @@ This is a specification with pointers, not finished firmware. For a longer walk-
 | Telemetry characteristic UUID | `4d6f746f-4461-7368-3339-300000000002` |
 | Characteristic properties | **NOTIFY** (READ optional) |
 | Descriptor | Client Characteristic Configuration `0x2902` (required) |
-| Payload | 13 bytes, little-endian (see below); the first 4 alone also work |
+| Payload | 20 bytes, little-endian (see below); shorter packets (down to the first 4) also work |
 | Send rate | 10–20 Hz, continuously |
 | Pairing / bonding / PIN | none |
 
 ## Payload
 
-One notification = one packet of **13 bytes**, little-endian:
+One notification = one packet of **20 bytes**, little-endian. 20 bytes is the most one
+notification carries at the default MTU; bytes 13–19 are placeholders for future data.
 
 | Byte | Type | Meaning | Unit / coding | "Unknown" value |
 |---|---|---|---|---|
@@ -33,6 +34,10 @@ One notification = one packet of **13 bytes**, little-endian:
 | 7 | `int8` | Lean angle | degrees, negative = leaning left | `-128` (`0x80`) |
 | 8 | `uint8` | Status flags | bit field, see below | – |
 | 9–12 | `uint32` | Odometer | 0.1 km | `0xFFFFFFFF` |
+| 13 | `uint8` | Extra flags | bit field, **all reserved**, send 0 | – |
+| 14–15 | `uint16` | Spare slot 0 | reserved for future data | `0xFFFF` |
+| 16–17 | `uint16` | Spare slot 1 | reserved for future data | `0xFFFF` |
+| 18–19 | `uint16` | Spare slot 2 | reserved for future data | `0xFFFF` |
 
 Status flags (byte 8), bit set = true:
 
@@ -43,15 +48,22 @@ Status flags (byte 8), bit set = true:
 | 2 | `0x04` | Traction control **enabled** | `TRACTION ON`; when clear: `OFF` + amber TC lamp |
 | 3 | `0x08` | ABS **enabled** | `ABS ON`; when clear: `OFF` + amber ABS lamp |
 | 4 | `0x10` | Cruise control **enabled** | `CRUISE ON` + green cruise symbol |
-| 5–7 | | reserved, send 0 | |
+| 5 | `0x20` | Left turn signal lamp **lit** | green left arrow |
+| 6 | `0x40` | Right turn signal lamp **lit** | green right arrow |
+| 7 | | reserved, send 0 | |
+
+Turn signals: set the bit while the lamp is actually lit, i.e. mirror the bike's flasher
+output (it switches on and off by itself about 1.5 times a second). The arrow then flashes
+in step with the bike. Hazard lights = both bits. Sample the lamp line at least at the
+10–20 Hz send rate; do not latch or debounce it for longer than ~50 ms.
 
 Example: 8600 rpm, 97.3 km/h, 4th gear, 62 % fuel, 87 °C, 32° left, check engine on with
-TC and ABS enabled, 12 345.6 km is sent as
+TC and ABS enabled, 12 345.6 km, placeholders unused is sent as
 
-`98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00`
+`98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00 00 FF FF FF FF FF FF`
 
 ```c
-static void encode_packet(uint8_t p[13], uint16_t rpm, float speed_kmh, uint8_t gear,
+static void encode_packet(uint8_t p[20], uint16_t rpm, float speed_kmh, uint8_t gear,
                           uint8_t fuel_percent, int coolant_c, int lean_deg,
                           uint8_t flags, uint32_t odo_tenths_km)
 {
@@ -65,8 +77,10 @@ static void encode_packet(uint8_t p[13], uint16_t rpm, float speed_kmh, uint8_t 
     p[8] = flags;
     p[9]  = odo_tenths_km & 0xFF;         p[10] = (odo_tenths_km >> 8) & 0xFF;
     p[11] = (odo_tenths_km >> 16) & 0xFF; p[12] = (odo_tenths_km >> 24) & 0xFF;
+    p[13] = 0;                            // extra flags, reserved
+    for (int i = 14; i < 20; i++) p[i] = 0xFF;   // spare slots 0-2 unused
 }
-// set characteristic value to p (13 bytes) and notify
+// set characteristic value to p (20 bytes) and notify
 ```
 
 More test packets, a struct-based encoder with range checks, and where each value
@@ -75,11 +89,15 @@ usually comes from on the bike are in [ESP32_FIRMWARE_GUIDE.md](ESP32_FIRMWARE_G
 
 - **Send what you have.** A value you cannot measure yet is sent as its "unknown" value
   and the dash shows dashes for it. The packet may also simply be cut short: the old
-  4-byte packet (rpm + speed only) still works, and everything after the last byte sent
-  counts as unknown. Byte 8 has no unknown value, so either send real flags or stop the
+  4-byte packet (rpm + speed only) and the 13-byte packet of earlier firmware still
+  work, and everything after the last byte sent counts as unknown. Byte 8 has no unknown value, so either send real flags or stop the
   packet before it.
-- Bytes after the 13th are ignored, so the packet can grow again later. Packets shorter
-  than 4 bytes are dropped.
+- Bytes after the 20th are ignored. Packets shorter than 4 bytes are dropped.
+- **Adding data later:** put it into a spare slot (a `uint16` each, `0xFFFF` = not sent)
+  or a free bit of byte 13, so the packet length and every existing byte stay as they
+  are. The app already decodes these into `Telemetry.extraFlags` and `Telemetry.spare[]`;
+  showing a new value only needs a named constant there and drawing code in `DashView`.
+  Going past 20 bytes would need an MTU exchange, so use the placeholders first.
 - The rev band stops at 12 000 rpm; the small rpm readout shows the real value. From
   10 000 rpm the band and the gear number turn red.
 - The coolant symbol and readout turn red from 115 °C, the readout is blue below 50 °C.
@@ -126,7 +144,7 @@ do not change** (bike standing still, engine off).
 - With the built-in library add the descriptor yourself: `addDescriptor(new BLE2902())`.
   NimBLE creates the `0x2902` descriptor automatically for NOTIFY characteristics.
 - Add the service UUID to the advertising data (`addServiceUUID(...)`) and start advertising.
-- In the loop / a timer every 50–100 ms: `setValue(pkt, 13); notify();`.
+- In the loop / a timer every 50–100 ms: `setValue(pkt, 20); notify();`.
 - In `onDisconnect` of the server callbacks: start advertising again.
 - UUIDs are passed as the strings shown in the table.
 
@@ -139,7 +157,7 @@ do not change** (bike standing still, engine off).
 - `ble_svc_gap_device_name_set("Dash390")`; put `uuids128` and the complete name in the
   advertising fields.
 - Send with `ble_gatts_notify_custom(conn_handle, chr_val_handle, om)` where `om` is an mbuf
-  holding the 13 bytes; only while a central is subscribed (`BLE_GAP_EVENT_SUBSCRIBE`).
+  holding the 20 bytes; only while a central is subscribed (`BLE_GAP_EVENT_SUBSCRIBE`).
 - On `BLE_GAP_EVENT_DISCONNECT` start advertising again.
 
 **Any ESP32 with BLE works** (ESP32, S3, C3, C6, H2). Bluetooth Classic / SPP is not used.
@@ -155,7 +173,7 @@ do not change** (bike standing still, engine off).
 
 ## Quick test without the bike
 
-- In the app, **long-press** the screen: demo mode runs a simulated ride (long-press again to exit).
-- To test the real link, notify a fixed packet such as `98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00` at 10 Hz: the dash must
+- In the app, open **MENU → START DEMO**: demo mode runs a simulated ride (tap the screen to stop it).
+- To test the real link, notify a fixed packet such as `98 21 CD 03 04 3E 7F E0 0D 40 E2 01 00 00 FF FF FF FF FF FF` at 10 Hz: the dash must
   show 8600 rpm, 97 km/h, gear 4, 62 %, 87 °C, 32° left and 012345 km. The free "nRF Connect" phone app is handy for checking that the
   ESP32 advertises the name/UUID and that the characteristic notifies, before trying the dash.

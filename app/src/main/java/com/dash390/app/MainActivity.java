@@ -440,6 +440,17 @@ public final class MainActivity extends Activity implements BleClient.Listener {
             if (gear == KMH_PER_1000_RPM.length - 1 && !braking && stopped == 0) flags |= Telemetry.FLAG_CRUISE_ON;
             if ((int) (seconds / 15f) % 4 == 3) flags |= Telemetry.FLAG_CHECK_ENGINE;
             if ((int) (seconds / 25f) % 3 == 2) flags |= Telemetry.FLAG_WARNING;
+            // Turn signals flash at 1.5 Hz: into each bend, and hazards while waiting at a stop.
+            boolean lampOn = (seconds * 1.5f) % 1f < 0.5f;
+            if (lampOn) {
+                if (stopped > 0) {
+                    flags |= Telemetry.FLAG_LEFT_INDICATOR | Telemetry.FLAG_RIGHT_INDICATOR;
+                } else if (t.leanDeg <= -15) {
+                    flags |= Telemetry.FLAG_LEFT_INDICATOR;
+                } else if (t.leanDeg >= 15) {
+                    flags |= Telemetry.FLAG_RIGHT_INDICATOR;
+                }
+            }
             t.flags = flags;
             return t;
         }
