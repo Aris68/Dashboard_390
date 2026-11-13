@@ -50,10 +50,10 @@ public final class DashView extends View {
     /** Width / height of the layout; wider screens get more room, taller ones black bars. */
     private static final float MIN_ASPECT = 2.2f;
 
-    private static final long BOOT_FLASH_MS = 430;
-    private static final long BOOT_FLASH_ON_MS = 280;
-    private static final int BOOT_FLASHES = 4;
-    private static final long BOOT_TOTAL_MS = BOOT_FLASH_MS * BOOT_FLASHES + 900;
+    /** Loading screen: steady slogan with a soft fade in and out, no blinking. */
+    private static final long BOOT_FADE_IN_MS = 800;
+    private static final long BOOT_FADE_OUT_MS = 800;
+    private static final long BOOT_TOTAL_MS = 5000;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -247,9 +247,17 @@ public final class DashView extends View {
 
     /** READY TO RACE in the heavy condensed lettering of the KTM slogan. */
     private void drawBoot(Canvas canvas) {
-        long t = bootPreview ? BOOT_TOTAL_MS : SystemClock.uptimeMillis() - bootStartMs;
-        boolean flashing = t < BOOT_FLASH_MS * BOOT_FLASHES;
-        if (flashing && t % BOOT_FLASH_MS >= BOOT_FLASH_ON_MS) return;
+        float alpha = 1f;
+        if (!bootPreview) {
+            long t = SystemClock.uptimeMillis() - bootStartMs;
+            if (t < BOOT_FADE_IN_MS) {
+                alpha = t / (float) BOOT_FADE_IN_MS;
+            } else if (t > BOOT_TOTAL_MS - BOOT_FADE_OUT_MS) {
+                alpha = (BOOT_TOTAL_MS - t) / (float) BOOT_FADE_OUT_MS;
+            }
+            alpha = Math.max(0f, Math.min(1f, alpha));
+        }
+        bootText.setAlpha(Math.round(255 * alpha));
 
         final String slogan = "READY TO RACE";
         final float cap = u * 0.2f;
